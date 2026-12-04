@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Gestion des sites</title>
+<link rel="stylesheet" href="/_admin/app.css">
+<script src="/_admin/app.js" defer></script>
+</head>
+<body data-page="admin">
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand"><span class="logo">◆</span> Sites</div>
+    <button class="btn primary block" id="btn-new-site">+ Nouveau site</button>
+    <nav id="site-list" class="site-list"></nav>
+    <div class="sidebar-foot">
+      <span id="whoami" class="muted"></span>
+      <button class="btn ghost small" id="btn-logout">Déconnexion</button>
+    </div>
+  </aside>
+
+  <main class="main" id="main">
+    <section id="empty" class="empty">
+      <div class="empty-icon">◇</div>
+      <h2>Aucun site sélectionné</h2>
+      <p class="muted">Choisissez un site à gauche ou créez-en un nouveau.</p>
+    </section>
+
+    <section id="site" hidden>
+      <header class="site-head">
+        <div>
+          <h1 id="site-name"></h1>
+          <a id="site-link" target="_blank" rel="noopener" class="site-link"></a>
+        </div>
+        <div class="site-actions">
+          <label class="check" title="Les visiteurs reçoivent le HTML, CSS et JS minifiés (vos fichiers ne sont pas modifiés)">
+            <input type="checkbox" id="opt-minify"> Minifier le code
+          </label>
+          <button class="btn ghost small" id="btn-rename-site">Renommer</button>
+          <button class="btn ghost small" id="btn-index" title="Fichier affiché à l'adresse du site">
+            Page par défaut : <strong id="site-index"></strong>
+          </button>
+          <button class="btn ghost small danger" id="btn-del-site">Supprimer le site</button>
+        </div>
+      </header>
+
+      <div class="toolbar">
+        <nav id="crumbs" class="crumbs"></nav>
+        <div class="toolbar-actions">
+          <label class="check" title="Les fichiers .zip déposés sont décompressés sur place">
+            <input type="checkbox" id="opt-unzip" checked> Décompresser les .zip
+          </label>
+          <button class="btn small" id="btn-newfile">Nouveau fichier</button>
+          <button class="btn small" id="btn-mkdir">Nouveau dossier</button>
+          <button class="btn small" id="btn-up-dir">Importer un dossier</button>
+          <button class="btn small primary" id="btn-up-files">Importer des fichiers</button>
+          <input type="file" id="in-files" multiple hidden>
+          <input type="file" id="in-dir" webkitdirectory multiple hidden>
+        </div>
+      </div>
+
+      <div class="drop" id="drop">
+        <table class="files">
+          <thead><tr><th>Nom</th><th class="num">Taille</th><th class="num">Modifié</th><th></th></tr></thead>
+          <tbody id="file-rows"></tbody>
+        </table>
+        <div id="files-empty" class="files-empty" hidden>
+          <p><strong>Ce dossier est vide.</strong></p>
+          <p class="muted">Glissez-déposez ici des fichiers, des dossiers ou une archive .zip.</p>
+        </div>
+        <div class="drop-overlay">Déposez pour importer</div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<section id="editor" class="editor" hidden>
+  <header class="editor-head">
+    <div class="editor-title">
+      <strong id="ed-path"></strong>
+      <span id="ed-status" class="muted"></span>
+    </div>
+    <div class="editor-actions">
+      <a id="ed-open" class="btn ghost small" target="_blank" rel="noopener">Voir ↗</a>
+      <button class="btn ghost small" id="ed-close">Fermer</button>
+      <button class="btn primary small" id="ed-save">Enregistrer</button>
+    </div>
+  </header>
+  <div class="editor-body">
+    <pre id="ed-lines" class="ed-lines" aria-hidden="true"></pre>
+    <textarea id="ed-text" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea>
+  </div>
+</section>
+
+<div id="progress" class="progress" hidden>
+  <div class="progress-label" id="progress-label"></div>
+  <div class="progress-bar"><div id="progress-fill"></div></div>
+</div>
+<div id="toasts" class="toasts"></div>
+
+<dialog id="dlg">
+  <form method="dialog" id="dlg-form">
+    <h3 id="dlg-title"></h3>
+    <p id="dlg-text" class="muted"></p>
+    <input id="dlg-input" autocomplete="off" spellcheck="false">
+    <p id="dlg-hint" class="hint"></p>
+    <div class="dlg-actions">
+      <button class="btn ghost" value="cancel" type="button" id="dlg-cancel">Annuler</button>
+      <button class="btn primary" value="ok" id="dlg-ok">OK</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

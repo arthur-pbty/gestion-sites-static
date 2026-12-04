@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Connexion</title>
+<link rel="stylesheet" href="/_admin/app.css">
+<script src="/_admin/app.js" defer></script>
+</head>
+<body data-page="login" class="login-page">
+<main class="login-card">
+  <div class="brand"><span class="logo">◆</span> Gestion des sites</div>
+  <form id="login-form" autocomplete="on">
+    <label>Identifiant
+      <input name="username" autocomplete="username" required autofocus maxlength="128">
+    </label>
+    <label>Mot de passe
+      <input name="password" type="password" autocomplete="current-password" required maxlength="1024">
+    </label>
+    <p class="form-error" id="login-error" hidden></p>
+    <button class="btn primary block" type="submit">Se connecter</button>
+  </form>
+</main>
+</body>
+</html>

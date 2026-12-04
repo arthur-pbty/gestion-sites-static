@@ -1,0 +1,46 @@
+services:
+  app:
+    build: .
+    image: gestion-sites:latest
+    restart: unless-stopped
+    environment:
+      # 1 = cookie de session uniquement en HTTPS (production).
+      # 0 = pour tester en HTTP sur une IP du réseau local.
+      COOKIE_SECURE: ${COOKIE_SECURE:-1}
+      # 1 quand l'app est derrière le reverse proxy (Caddy ci-dessous, nginx, Traefik…)
+      TRUST_PROXY: ${TRUST_PROXY:-0}
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-1024}
+      MAX_UNZIP_MB: ${MAX_UNZIP_MB:-4096}
+      SITE_ISOLATION: ${SITE_ISOLATION:-0}
+    ports:
+      - "${APP_PORT:-8080}:8080"
+    volumes:
+      - data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+  # HTTPS automatique (Let's Encrypt). Activer avec : docker compose --profile https up -d
+  caddy:
+    image: caddy:2-alpine
+    profiles: [https]
+    restart: unless-stopped
+    depends_on: [app]
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  data:
+  caddy_data:
+  caddy_config:

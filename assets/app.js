@@ -155,6 +155,8 @@ function route() {
     renderSites();
     $("site").hidden = true;
     $("empty").hidden = false;
+    $("mb-title").textContent = "Sites";
+    setNav(false);
     return;
   }
   cur = site;
@@ -163,6 +165,102 @@ function route() {
   renderSite();
   loadFiles();
   if (tab === "stats") loadStats();
+}
+
+/* ---------- Menu contextuel ---------- */
+// items : { label, run?, href?, danger?, checked?, sep? }
+let menuAnchor = null;
+function closeMenu() {
+  const m = $("menu");
+  if (m.hidden) return;
+  m.hidden = true;
+  menuAnchor?.setAttribute("aria-expanded", "false");
+  menuAnchor?.focus({ preventScroll: true });
+  menuAnchor = null;
+}
+function openMenu(anchor, items) {
+  const m = $("menu");
+  if (!m.hidden && menuAnchor === anchor) return closeMenu();
+  closeMenu();
+  m.replaceChildren();
+  for (const it of items) {
+    if (it.sep) { m.append(el("hr")); continue; }
+    const b = el("button", { role: it.checked === undefined ? "menuitem" : "menuitemcheckbox", class: it.danger ? "danger" : "" });
+    if (it.checked !== undefined) {
+      b.setAttribute("aria-checked", String(it.checked));
+      b.append(el("span", { class: "check-mark" }, it.checked ? "✓" : ""));
+    }
+    b.append(it.label);
+    b.onclick = () => {
+      closeMenu();
+      if (it.href) { const a = el("a", { href: it.href, download: "" }); document.body.append(a); a.click(); a.remove(); }
+      else it.run?.();
+    };
+    m.append(b);
+  }
+  m.hidden = false;
+  // Positionnement sous le bouton, en restant dans l'écran (pliants, petits téléphones).
+  const r = anchor.getBoundingClientRect(), mw = m.offsetWidth, mh = m.offsetHeight;
+  const vw = document.documentElement.clientWidth, vh = window.innerHeight;
+  let left = Math.min(Math.max(8, r.right - mw), vw - mw - 8);
+  let top = r.bottom + 6;
+  if (top + mh > vh - 8) top = Math.max(8, r.top - mh - 6);
+  m.style.left = left + "px";
+  m.style.top = top + "px";
+  menuAnchor = anchor;
+  anchor.setAttribute("aria-expanded", "true");
+  m.querySelector("button")?.focus({ preventScroll: true });
+}
+function setupMenu() {
+  document.addEventListener("pointerdown", (e) => {
+    if (!$("menu").hidden && !$("menu").contains(e.target) && e.target !== menuAnchor && !menuAnchor?.contains(e.target)) closeMenu();
+  });
+  document.addEventListener("keydown", (e) => {
+    const m = $("menu");
+    if (m.hidden) return;
+    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeMenu(); return; }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const items = [...m.querySelectorAll("button")];
+      const i = items.indexOf(document.activeElement);
+      items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+    }
+  }, true);
+  window.addEventListener("resize", closeMenu);
+  $("main").addEventListener("scroll", closeMenu, { passive: true });
+  window.addEventListener("scroll", closeMenu, { passive: true });
+}
+
+/* ---------- Tiroir (téléphone) ---------- */
+function setNav(open) {
+  document.body.classList.toggle("nav-open", open);
+  $("scrim").hidden = !open;
+  $("btn-menu").setAttribute("aria-expanded", String(open));
+  if (open) $("sidebar").querySelector(".site-list a.active, .site-list a, button")?.focus({ preventScroll: true });
+}
+
+function siteMenuItems() {
+  const s = sites.find((x) => x.name === cur);
+  return [
+    { label: "Minifier le code", checked: s.minify !== false, run: () => { $("opt-minify").checked = !(s.minify !== false); toggleMinify({ target: $("opt-minify") }); } },
+    { label: "Optimiser les images", checked: s.images !== false, run: () => { $("opt-images").checked = !(s.images !== false); toggleImages({ target: $("opt-images") }); } },
+    { sep: true },
+    { label: `Page par défaut : ${s.index}`, run: editIndex },
+    { label: "Télécharger (.zip)", href: `${siteApi(s.name)}/download` },
+    { label: "Renommer le site", run: renameSite },
+    { sep: true },
+    { label: "Supprimer le site", danger: true, run: delSite },
+  ];
+}
+
+function addMenuItems() {
+  return [
+    { label: "Importer des fichiers", run: () => $("in-files").click() },
+    { label: "Importer un dossier", run: () => $("in-dir").click() },
+    { sep: true },
+    { label: "Nouveau fichier", run: newFile },
+    { label: "Nouveau dossier", run: mkdir },
+  ];
 }
 
 /* ---------- Sites ---------- */
@@ -193,6 +291,8 @@ function renderSite() {
   $("opt-images").checked = s.images !== false;
   $("btn-download").href = `${siteApi(s.name)}/download`;
   document.title = `${s.name} — Gestion des sites`;
+  $("mb-title").textContent = s.name;
+  setNav(false);
 }
 
 const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
@@ -301,22 +401,36 @@ async function loadFiles() {
   for (const f of data.entries) {
     const rel = join(curPath, f.name);
     const url = `/${cur}/${enc(rel)}${f.dir ? "/" : ""}`;
-    const nameCell = el("div", { class: "name" }, el("span", { class: "ico" }, icon(f.name, f.dir)));
-    if (f.dir) nameCell.append(el("a", { href: "#" + enc(cur) + "/" + enc(rel) }, f.name));
-    else if (isText(f.name)) nameCell.append(el("a", { href: url, title: "Modifier", onclick: (ev) => { ev.preventDefault(); openEditor(rel); } }, f.name));
-    else nameCell.append(el("a", { href: url, target: "_blank", rel: "noopener" }, f.name));
-    if (!f.dir && rel === s.index) nameCell.append(el("span", { class: "badge" }, "page par défaut"));
+    let link;
+    if (f.dir) link = el("a", { href: "#" + enc(cur) + "/" + enc(rel) }, f.name);
+    else if (isText(f.name)) link = el("a", { href: url, title: "Modifier", onclick: (ev) => { ev.preventDefault(); openEditor(rel); } }, f.name);
+    else link = el("a", { href: url, target: "_blank", rel: "noopener" }, f.name);
+    const nameText = el("div", { class: "name-text" }, link);
+    if (!f.dir && rel === s.index) nameText.append(el("span", { class: "badge" }, "page par défaut"));
+    // Taille et date sous le nom (affichées seulement sur petit écran).
+    nameText.append(el("span", { class: "sub" }, f.dir ? "Dossier" : `${fmtSize(f.size)} · ${fmtDate(f.modified)}`));
+    const nameCell = el("div", { class: "name" }, el("span", { class: "ico" }, icon(f.name, f.dir)), nameText);
 
-    const acts = el("td", { class: "acts" });
-    if (!f.dir && /\.html?$/i.test(f.name) && rel !== s.index) {
-      acts.append(el("button", { class: "btn ghost small", title: "Afficher ce fichier à /" + cur + "/", onclick: () => setIndex(rel) }, "Définir par défaut"));
+    // Liste unique des actions : boutons sur grand écran, menu « ⋯ » sur petit écran / tactile.
+    const actions = [];
+    if (!f.dir && isText(f.name)) actions.push({ label: "Modifier", run: () => openEditor(rel) });
+    if (!f.dir && /\.html?$/i.test(f.name) && rel !== s.index) actions.push({ label: "Définir par défaut", title: "Afficher ce fichier à /" + cur + "/", run: () => setIndex(rel) });
+    if (!f.dir && !isText(f.name)) actions.push({ label: "Ouvrir", run: () => window.open(url, "_blank", "noopener"), menuOnly: true });
+    if (f.dir) actions.push({ label: "Télécharger (.zip)", href: `${siteApi(cur)}/download?path=${encodeURIComponent(rel)}` });
+    actions.push({ label: "Renommer", run: () => renameEntry(rel, f.name) });
+    actions.push({ label: "Supprimer", danger: true, run: () => delEntry(rel, f.dir) });
+
+    const inline = el("span", { class: "acts-inline" });
+    for (const a of actions) {
+      if (a.menuOnly) continue;
+      const cls = "btn ghost small" + (a.danger ? " danger" : "");
+      inline.append(a.href
+        ? el("a", { class: cls, href: a.href, download: "" }, a.label.replace(" (.zip)", ""))
+        : el("button", { class: cls, title: a.title || a.label, onclick: a.run }, a.label));
     }
-    if (f.dir) acts.append(el("a", { class: "btn ghost small", href: `${siteApi(cur)}/download?path=${encodeURIComponent(rel)}`, download: "" }, "Télécharger"));
-    if (!f.dir && isText(f.name)) acts.append(el("button", { class: "btn ghost small", onclick: () => openEditor(rel) }, "Modifier"));
-    acts.append(
-      el("button", { class: "btn ghost small", onclick: () => renameEntry(rel, f.name) }, "Renommer"),
-      el("button", { class: "btn ghost small danger", onclick: () => delEntry(rel, f.dir) }, "Supprimer"),
-    );
+    const more = el("button", { class: "btn ghost small icon acts-more", "aria-label": `Actions pour ${f.name}`, "aria-haspopup": "menu" }, "⋯");
+    more.onclick = () => openMenu(more, actions);
+    const acts = el("td", { class: "acts" }, inline, more);
     tbody.append(el("tr", {},
       el("td", {}, nameCell),
       el("td", { class: "num" }, f.dir ? "—" : fmtSize(f.size)),
@@ -328,6 +442,7 @@ async function loadFiles() {
 
 function renderCrumbs() {
   const c = $("crumbs");
+  c.classList.toggle("at-root", !curPath);
   c.replaceChildren(el("a", { href: "#" + enc(cur) }, cur));
   let acc = "";
   for (const p of curPath ? curPath.split("/") : []) {
@@ -776,10 +891,10 @@ function niceMax(v) {
 function drawChart(days, hourly = false) {
   const lbl = (d, long) => hourly ? (long ? `${fmtDay(d.date, true)}, ${d.hour} h – ${d.hour + 1} h` : `${d.hour} h`) : fmtDay(d.date, long);
   const box = $("chart"), tip = $("chart-tip");
-  const W = Math.max(box.clientWidth, 300), H = 240, L = 40, R = 8, T = 8, B = 24;
+  const W = Math.max(box.clientWidth, 240), H = W < 520 ? 190 : 240, L = W < 400 ? 32 : 40, R = 8, T = 8, B = 24;
   const cw = W - L - R, ch = H - T - B;
   const max = niceMax(Math.max(...days.map((d) => d.views), 1));
-  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Visites par jour" });
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": hourly ? "Visites par heure" : "Visites par jour" });
   for (let i = 0; i <= 4; i++) {
     const y = T + ch - (ch * i) / 4;
     svg.append(sv("line", { class: "grid", x1: L, x2: W - R, y1: y, y2: y }));
@@ -802,7 +917,7 @@ function drawChart(days, hourly = false) {
     const x = anchor === "start" ? L : anchor === "end" ? W - R : L + i * step + step / 2;
     svg.append(sv("text", { class: "axis", x, y: H - 6, "text-anchor": anchor }, lbl(days[i])));
   }
-  svg.addEventListener("mousemove", (e) => {
+  const onMove = (e) => {
     const r = svg.getBoundingClientRect();
     const px = ((e.clientX - r.left) / r.width) * W;
     const i = Math.floor((px - L) / step);
@@ -814,8 +929,11 @@ function drawChart(days, hourly = false) {
     const pr = box.parentElement.getBoundingClientRect();
     tip.style.left = Math.min(Math.max(e.clientX - pr.left, 90), pr.width - 90) + "px";
     tip.style.top = (e.clientY - pr.top) + "px";
-  });
-  svg.addEventListener("mouseleave", () => { tip.hidden = true; hover.setAttribute("x", -1000); });
+  };
+  // Souris (survol) et tactile (appui ou glissé du doigt).
+  svg.addEventListener("pointermove", onMove);
+  svg.addEventListener("pointerdown", onMove);
+  svg.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse") { tip.hidden = true; hover.setAttribute("x", -1000); } });
   box.replaceChildren(svg);
 }
 
@@ -968,6 +1086,15 @@ async function init() {
   unzip.onchange = () => localStorage.setItem("unzip", unzip.checked ? "1" : "0");
 
   setupDrop();
+  setupMenu();
+  $("btn-menu").onclick = () => setNav(!document.body.classList.contains("nav-open"));
+  $("scrim").onclick = () => setNav(false);
+  $("btn-new-site-m").onclick = newSite;
+  $("btn-site-menu").onclick = () => openMenu($("btn-site-menu"), siteMenuItems());
+  $("btn-add").onclick = () => openMenu($("btn-add"), addMenuItems());
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && document.body.classList.contains("nav-open")) setNav(false); });
+  // Revenir sur grand écran (rotation, pliant déplié) ferme le tiroir.
+  matchMedia("(min-width: 761px)").addEventListener("change", (e) => { if (e.matches) setNav(false); });
   window.addEventListener("hashchange", route);
   route();
 }

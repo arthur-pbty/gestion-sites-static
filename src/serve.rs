@@ -10,7 +10,11 @@ use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_enco
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
-use crate::{State, minify, sites::valid_name, util::safe_rel};
+use std::net::SocketAddr;
+
+use axum::extract::ConnectInfo;
+
+use crate::{State, minify, sites::valid_name, stats, util::{client_ip, safe_rel}};
 
 /// Caractères à encoder dans un chemin d'URL de redirection.
 const PATH_SET: &AsciiSet = &CONTROLS
@@ -42,7 +46,11 @@ fn with_query(path: String, req: &Request) -> String {
     }
 }
 
-pub async fn serve_site(AxState(st): AxState<State>, req: Request) -> Response {
+pub async fn serve_site(
+    AxState(st): AxState<State>,
+    conn: ConnectInfo<SocketAddr>,
+    req: Request,
+) -> Response {
     if req.method() != Method::GET && req.method() != Method::HEAD {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
@@ -108,6 +116,22 @@ pub async fn serve_site(AxState(st): AxState<State>, req: Request) -> Response {
         return not_found();
     }
 
+    let is_html = file
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
+    // Infos pour les statistiques, extraites avant que la requête soit consommée.
+    let visit = (is_html && req.method() == Method::GET).then(|| {
+        let h = req.headers();
+        let ua = h.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        let prefetch = h.get("sec-purpose").or_else(|| h.get("purpose")).is_some();
+        let skip = prefetch || stats::is_bot(&ua) || st.auth.is_admin(h, st.cfg.cookie_secure);
+        let page = percent_decode_str(sub).decode_utf8_lossy().into_owned();
+        // `/nom/` et `/nom/index.html` sont la même page.
+        let page = if page == meta.index { String::new() } else { page };
+        (!skip).then(|| (format!("/{page}"), client_ip(h, &conn, st.cfg.trust_proxy), ua))
+    }).flatten();
+
     let mut res = match minify::Kind::of(&file).filter(|_| meta.minify) {
         Some(kind) => match st.minify.get(&file, kind).await {
             Some(entry) => minified_response(&req, kind, entry),
@@ -115,6 +139,11 @@ pub async fn serve_site(AxState(st): AxState<State>, req: Request) -> Response {
         },
         None => serve_raw(&file, req).await,
     };
+    if let Some((page, ip, ua)) = visit {
+        if matches!(res.status(), StatusCode::OK | StatusCode::NOT_MODIFIED) {
+            st.stats.record(name, &page, ip, &ua);
+        }
+    }
     let h = res.headers_mut();
     // Revalidation systématique (ETag/Last-Modified) : les mises à jour sont visibles
     // immédiatement, tout en répondant 304 sans renvoyer le contenu s'il n'a pas changé.

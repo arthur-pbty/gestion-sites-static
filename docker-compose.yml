@@ -12,6 +12,8 @@ services:
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-1024}
       MAX_UNZIP_MB: ${MAX_UNZIP_MB:-4096}
       SITE_ISOLATION: ${SITE_ISOLATION:-0}
+      # Fuseau horaire utilisé pour découper les statistiques par jour
+      TZ: ${TZ:-Europe/Paris}
     ports:
       - "${APP_PORT:-8080}:8080"
     volumes:

@@ -3,6 +3,7 @@ mod files;
 mod minify;
 mod serve;
 mod sites;
+mod stats;
 mod util;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
@@ -33,6 +34,7 @@ pub struct AppState {
     pub auth: auth::Auth,
     pub sites: sites::Sites,
     pub minify: minify::Cache,
+    pub stats: stats::Stats,
 }
 
 pub type State = Arc<AppState>;
@@ -103,7 +105,13 @@ async fn run(data_dir: PathBuf) {
         tracing::warn!("COOKIE_SECURE=0 : cookie de session envoyé aussi en HTTP (à n'utiliser qu'en local)");
     }
 
-    let state: State = Arc::new(AppState { cfg, auth, sites, minify: minify::Cache::default() });
+    let state: State = Arc::new(AppState {
+        stats: stats::Stats::load(&cfg.data_dir),
+        cfg,
+        auth,
+        sites,
+        minify: minify::Cache::default(),
+    });
 
     let max_upload = state.cfg.max_upload;
     let api = Router::new()
@@ -111,6 +119,7 @@ async fn run(data_dir: PathBuf) {
         .route("/sites", get(sites::list).post(sites::create))
         .route("/sites/{name}", put(sites::update).delete(sites::remove))
         .route("/sites/{name}/rename-site", post(sites::rename))
+        .route("/sites/{name}/stats", get(stats::get))
         .route("/sites/{name}/files", get(files::list).delete(files::remove))
         .route(
             "/sites/{name}/content",
@@ -166,11 +175,34 @@ async fn run(data_dir: PathBuf) {
             st.auth.gc();
         }
     });
+    // Sauvegarde des statistiques toutes les minutes.
+    let st = state.clone();
+    tokio::spawn(async move {
+        let mut t = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            t.tick().await;
+            st.stats.flush().await;
+        }
+    });
 
     axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
+        .with_graceful_shutdown(shutdown_signal())
         .await
         .expect("serveur");
+    state.stats.flush().await;
+}
+
+/// Arrêt propre sur Ctrl+C ou SIGTERM (`docker stop`).
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("signal SIGTERM");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {},
+            _ = term.recv() => {},
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
 }

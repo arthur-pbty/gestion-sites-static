@@ -1,5 +1,14 @@
 "use strict";
-(() => {
+/* ---------- Thème : automatique (selon l'appareil), clair ou sombre ---------- */
+// Appliqué immédiatement (script non différé) pour éviter un flash de la mauvaise couleur.
+const THEMES = { auto: "◐ Auto", light: "☀ Clair", dark: "☾ Sombre" };
+function applyTheme(t) {
+  if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+  else delete document.documentElement.dataset.theme;
+}
+applyTheme(localStorage.getItem("theme"));
+
+function main() {
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => {
   const e = document.createElement(tag);
@@ -153,6 +162,7 @@ function route() {
   renderSites();
   renderSite();
   loadFiles();
+  if (tab === "stats") loadStats();
 }
 
 /* ---------- Sites ---------- */
@@ -483,6 +493,107 @@ async function newFile() {
   } catch (e) { fail(e); }
 }
 
+/* ---------- Onglets & statistiques ---------- */
+let tab = "files", statDays = 30, statSeq = 0;
+
+function showTab(t) {
+  tab = t;
+  for (const b of document.querySelectorAll(".tab")) b.classList.toggle("active", b.dataset.tab === t);
+  $("tab-files").hidden = t !== "files";
+  $("tab-stats").hidden = t !== "stats";
+  if (t === "stats") loadStats();
+}
+
+const nf = new Intl.NumberFormat("fr-FR");
+const fmtDay = (iso, long) => new Date(iso + "T00:00:00Z").toLocaleDateString("fr-FR",
+  long ? { weekday: "short", day: "numeric", month: "long", timeZone: "UTC" } : { day: "numeric", month: "short", timeZone: "UTC" });
+
+async function loadStats() {
+  if (!cur) return;
+  const seq = ++statSeq, site = cur;
+  let d;
+  try { d = await api("GET", `${siteApi(site)}/stats?days=${statDays}`); }
+  catch (e) { return fail(e); }
+  if (seq !== statSeq || site !== cur) return;
+  $("st-visitors").textContent = nf.format(d.visitors);
+  $("st-views").textContent = nf.format(d.views);
+  $("st-today").textContent = nf.format(d.today.visitors);
+  drawChart(d.days);
+  const tb = $("top-pages");
+  tb.replaceChildren();
+  if (!d.top.length) tb.append(el("tr", {}, el("td", { class: "muted" }, "Aucune visite sur cette période.")));
+  const max = d.top[0]?.views || 1;
+  for (const p of d.top) {
+    const bar = el("div", { class: "hbar" });
+    bar.style.width = (p.views / max * 100).toFixed(1) + "%";
+    const link = p.path.startsWith("(") ? el("span", { class: "muted" }, p.path)
+      : el("a", { href: `/${site}${p.path.split("/").map(encodeURIComponent).join("/")}`, target: "_blank", rel: "noopener" }, p.path);
+    tb.append(el("tr", {},
+      el("td", {}, link),
+      el("td", { class: "bar-cell" }, bar),
+      el("td", { class: "num" }, nf.format(p.views)),
+    ));
+  }
+}
+
+const SVG = "http://www.w3.org/2000/svg";
+const sv = (tag, attrs = {}, text) => {
+  const e = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+
+function niceMax(v) {
+  if (v <= 4) return 4;
+  const p = 10 ** Math.floor(Math.log10(v));
+  for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= v) return m * p;
+  return 10 * p;
+}
+
+function drawChart(days) {
+  const box = $("chart"), tip = $("chart-tip");
+  const W = Math.max(box.clientWidth, 300), H = 240, L = 40, R = 8, T = 8, B = 24;
+  const cw = W - L - R, ch = H - T - B;
+  const max = niceMax(Math.max(...days.map((d) => d.views), 1));
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": "Visites par jour" });
+  for (let i = 0; i <= 4; i++) {
+    const y = T + ch - (ch * i) / 4;
+    svg.append(sv("line", { class: "grid", x1: L, x2: W - R, y1: y, y2: y }));
+    svg.append(sv("text", { class: "axis", x: L - 6, y: y + 4, "text-anchor": "end" }, nf.format(Math.round((max * i) / 4))));
+  }
+  const step = cw / days.length, bw = Math.max(1, step * 0.72);
+  const hover = sv("rect", { class: "hover", y: T, height: ch, width: step, x: -1000 });
+  svg.append(hover);
+  days.forEach((d, i) => {
+    const x = L + i * step + (step - bw) / 2;
+    const hv = (d.views / max) * ch, hu = (d.visitors / max) * ch;
+    if (hv > 0) svg.append(sv("rect", { class: "b-views", x, width: bw, y: T + ch - hv, height: hv, rx: Math.min(3, bw / 3) }));
+    if (hu > 0) svg.append(sv("rect", { class: "b-vis", x, width: bw, y: T + ch - hu, height: hu, rx: Math.min(3, bw / 3) }));
+  });
+  const ticks = days.length <= 7 ? days.map((_, i) => i) : [0, Math.floor((days.length - 1) / 2), days.length - 1];
+  for (const i of ticks) {
+    const anchor = i === 0 && days.length > 7 ? "start" : i === days.length - 1 && days.length > 7 ? "end" : "middle";
+    const x = anchor === "start" ? L : anchor === "end" ? W - R : L + i * step + step / 2;
+    svg.append(sv("text", { class: "axis", x, y: H - 6, "text-anchor": anchor }, fmtDay(days[i].date)));
+  }
+  svg.addEventListener("mousemove", (e) => {
+    const r = svg.getBoundingClientRect();
+    const px = ((e.clientX - r.left) / r.width) * W;
+    const i = Math.floor((px - L) / step);
+    if (i < 0 || i >= days.length) { tip.hidden = true; hover.setAttribute("x", -1000); return; }
+    const d = days[i];
+    hover.setAttribute("x", L + i * step);
+    tip.textContent = `${fmtDay(d.date, true)} · ${nf.format(d.visitors)} visiteur${d.visitors > 1 ? "s" : ""} · ${nf.format(d.views)} vue${d.views > 1 ? "s" : ""}`;
+    tip.hidden = false;
+    const pr = box.parentElement.getBoundingClientRect();
+    tip.style.left = Math.min(Math.max(e.clientX - pr.left, 90), pr.width - 90) + "px";
+    tip.style.top = (e.clientY - pr.top) + "px";
+  });
+  svg.addEventListener("mouseleave", () => { tip.hidden = true; hover.setAttribute("x", -1000); });
+  box.replaceChildren(svg);
+}
+
 /* ---------- Import ---------- */
 const BATCH_BYTES = 256 * 1024 * 1024, BATCH_FILES = 500;
 let uploading = false;
@@ -600,6 +711,24 @@ async function init() {
   $("btn-rename-site").onclick = renameSite;
   $("opt-minify").onchange = toggleMinify;
   setupEditor();
+  for (const b of document.querySelectorAll(".tab")) b.onclick = () => showTab(b.dataset.tab);
+  for (const b of document.querySelectorAll("#period button")) b.onclick = () => {
+    statDays = +b.dataset.days;
+    for (const x of document.querySelectorAll("#period button")) x.classList.toggle("active", x === b);
+    loadStats();
+  };
+  let rt;
+  window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => tab === "stats" && loadStats(), 200); });
+  const themeBtn = $("btn-theme");
+  const showTheme = () => { themeBtn.textContent = THEMES[localStorage.getItem("theme") || "auto"] || THEMES.auto; };
+  themeBtn.onclick = () => {
+    const order = ["auto", "light", "dark"];
+    const next = order[(order.indexOf(localStorage.getItem("theme") || "auto") + 1) % 3];
+    if (next === "auto") localStorage.removeItem("theme"); else localStorage.setItem("theme", next);
+    applyTheme(next);
+    showTheme();
+  };
+  showTheme();
   $("btn-up-files").onclick = () => $("in-files").click();
   $("btn-up-dir").onclick = () => $("in-dir").click();
   $("in-files").onchange = (e) => { upload([...e.target.files].map((f) => ({ file: f, rel: f.name }))); e.target.value = ""; };
@@ -617,4 +746,6 @@ async function init() {
   route();
 }
 init();
-})();
+}
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", main);
+else main();

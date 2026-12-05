@@ -31,6 +31,7 @@ oxc_minifier = "=0.95.0"
 oxc_parser = "=0.95.0"
 oxc_span = "=0.95.0"
 httpdate = "1.0.3"
+jiff = { version = "1.1.0", default-features = false, features = ["std", "tz-system", "tzdb-bundle-always"] }
 
 [profile.release]
 opt-level = 3

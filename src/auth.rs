@@ -213,6 +213,13 @@ impl Auth {
         Some(s.csrf.clone())
     }
 
+    /// Indique si la requête vient de l'admin connecté (sans prolonger la session).
+    pub fn is_admin(&self, headers: &HeaderMap, secure: bool) -> bool {
+        read_cookie(headers, cookie_name(secure)).is_some_and(|t| {
+            self.sessions.lock().unwrap().contains_key(&token_key(t))
+        })
+    }
+
     fn create_session(&self) -> String {
         let token = hex(&random_bytes::<32>());
         let csrf = hex(&random_bytes::<32>());

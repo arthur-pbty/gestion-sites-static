@@ -10,7 +10,11 @@ Serveur Rust (axum/tokio), un seul binaire, qui :
 - permet de renommer un site (son adresse devient `/nouveau-nom/`) ;
 - intègre un éditeur : cliquer sur un fichier texte (HTML, CSS, JS, JSON, SVG, MD…) l'ouvre
   pour le modifier directement (Ctrl+S pour enregistrer, Échap pour fermer) ;
-- envoie aux visiteurs le HTML, CSS et JS **minifiés** (option par site, activée par défaut).
+- envoie aux visiteurs le HTML, CSS et JS **minifiés** (option par site, activée par défaut) ;
+- affiche pour chaque site les **statistiques de visites** (visiteurs, pages vues, pages les
+  plus vues) sur 7 jours, 30 jours, 90 jours ou 1 an ;
+- suit automatiquement le thème clair/sombre de l'appareil, avec un bouton pour forcer
+  Clair ou Sombre.
 
 ## Démarrage
 
@@ -66,6 +70,7 @@ fichiers en lecture seule (hors `/data`), sans aucune capability Linux.
 | `MAX_UPLOAD_MB`  | `1024`           | Taille max d'une requête d'import |
 | `MAX_UNZIP_MB`   | `4096`           | Taille max décompressée d'une archive (anti « zip bomb ») |
 | `SITE_ISOLATION` | `0`              | Mettre `1` pour isoler les sites (voir sécurité) |
+| `TZ`             | fuseau système   | Fuseau des statistiques, ex. `Europe/Paris` |
 
 En production : placez-le derrière un reverse proxy HTTPS, par ex. avec Caddy :
 
@@ -120,6 +125,16 @@ Les fichiers `*.min.js` / `*.min.css`, les fichiers de plus de 8 Mo et le code c
 erreur de syntaxe sont servis tels quels. Les noms de variables globales ne sont jamais renommés,
 pour que les scripts qui partagent des variables entre fichiers continuent de fonctionner.
 Si un site pose problème, décochez « Minifier le code » dans son en-tête.
+
+## Statistiques
+
+- Aucun cookie et aucune adresse IP stockée : un visiteur unique est une empreinte SHA-256 de
+  (sel aléatoire du jour + site + IP + navigateur). Le sel change chaque jour, donc personne ne
+  peut être suivi d'un jour à l'autre ; pas besoin de bannière de consentement.
+- Seules les pages HTML comptent (pas les images, CSS, JS) ; robots, préchargements, erreurs
+  404 et vos propres visites quand vous êtes connecté sont exclus.
+- Les jours sont découpés selon le fuseau `TZ` (par défaut `Europe/Paris` dans Docker).
+- Données dans `data/stats.json`, conservées 3 ans, sauvegardées chaque minute et à l'arrêt.
 
 ## Comportement des sites
 

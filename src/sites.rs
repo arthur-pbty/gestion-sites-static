@@ -244,6 +244,7 @@ pub async fn rename(
         meta
     };
     st.minify.clear();
+    st.stats.rename(&name, &to);
     st.sites.persist().await?;
     tracing::info!("site renommé : {name} → {to}");
     Ok(Json(site_json(&to, &meta)))
@@ -268,6 +269,7 @@ pub async fn remove(
         Err(_) => tokio::fs::remove_dir_all(&dir).await?,
     }
     st.minify.clear();
+    st.stats.remove(&name);
     tracing::info!("site supprimé : {name}");
     Ok(Json(json!({ "ok": true })))
 }

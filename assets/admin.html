@@ -6,7 +6,7 @@
 <meta name="robots" content="noindex">
 <title>Gestion des sites</title>
 <link rel="stylesheet" href="/_admin/app.css">
-<script src="/_admin/app.js" defer></script>
+<script src="/_admin/app.js"></script>
 </head>
 <body data-page="admin">
 <div class="layout">
@@ -16,7 +16,10 @@
     <nav id="site-list" class="site-list"></nav>
     <div class="sidebar-foot">
       <span id="whoami" class="muted"></span>
-      <button class="btn ghost small" id="btn-logout">Déconnexion</button>
+      <div class="foot-actions">
+        <button class="btn ghost small" id="btn-theme" title="Thème de l'interface"></button>
+        <button class="btn ghost small" id="btn-logout">Déconnexion</button>
+      </div>
     </div>
   </aside>
 
@@ -45,6 +48,12 @@
         </div>
       </header>
 
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="files" role="tab">Fichiers</button>
+        <button class="tab" data-tab="stats" role="tab">Statistiques</button>
+      </div>
+
+      <div id="tab-files">
       <div class="toolbar">
         <nav id="crumbs" class="crumbs"></nav>
         <div class="toolbar-actions">
@@ -70,6 +79,36 @@
           <p class="muted">Glissez-déposez ici des fichiers, des dossiers ou une archive .zip.</p>
         </div>
         <div class="drop-overlay">Déposez pour importer</div>
+      </div>
+      </div>
+
+      <div id="tab-stats" hidden>
+        <div class="toolbar">
+          <div class="seg" id="period">
+            <button data-days="7">7 jours</button>
+            <button data-days="30" class="active">30 jours</button>
+            <button data-days="90">90 jours</button>
+            <button data-days="365">1 an</button>
+          </div>
+          <span class="muted small-text">Sans cookie · robots et vos propres visites exclus</span>
+        </div>
+        <div class="cards">
+          <div class="card"><div class="card-label">Visiteurs</div><div class="card-value" id="st-visitors">—</div></div>
+          <div class="card"><div class="card-label">Pages vues</div><div class="card-value" id="st-views">—</div></div>
+          <div class="card"><div class="card-label">Aujourd'hui</div><div class="card-value" id="st-today">—</div></div>
+        </div>
+        <div class="panel">
+          <div class="legend">
+            <span><i class="dot vis"></i> Visiteurs</span>
+            <span><i class="dot views"></i> Pages vues</span>
+          </div>
+          <div class="chart" id="chart"></div>
+          <div class="chart-tip" id="chart-tip" hidden></div>
+        </div>
+        <div class="panel">
+          <h3 class="panel-title">Pages les plus vues</h3>
+          <table class="files"><tbody id="top-pages"></tbody></table>
+        </div>
       </div>
     </section>
   </main>

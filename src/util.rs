@@ -20,7 +20,7 @@ const APP_JS: &str = include_str!("../assets/app.js");
 const APP_CSS: &str = include_str!("../assets/app.css");
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
-connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+connect-src 'self'; frame-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 /// Erreur d'API renvoyée au client sous forme JSON `{ "error": "..." }`.
 pub struct ApiError(pub StatusCode, pub String);
@@ -34,7 +34,10 @@ impl ApiError {
     }
     pub fn internal(e: impl std::fmt::Display) -> Self {
         tracing::error!("erreur interne : {e}");
-        Self(StatusCode::INTERNAL_SERVER_ERROR, "Erreur interne du serveur".into())
+        Self(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Erreur interne du serveur".into(),
+        )
     }
 }
 
@@ -105,10 +108,19 @@ pub fn client_ip(headers: &HeaderMap, conn: &ConnectInfo<SocketAddr>, trust_prox
 }
 
 fn set_admin_headers(h: &mut HeaderMap) {
-    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CSP),
+    );
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(
         "cross-origin-opener-policy",
@@ -127,18 +139,18 @@ pub async fn admin_headers(req: Request, next: Next) -> Response {
 }
 
 fn html_page(body: &'static str) -> Response {
-    let mut res = (
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        body,
-    )
-        .into_response();
+    let mut res = ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response();
     set_admin_headers(res.headers_mut());
     res
 }
 
 /// Page `/` : interface d'administration si connecté, sinon formulaire de connexion.
 pub async fn home(MaybeSession(s): MaybeSession) -> Response {
-    if s.is_some() { html_page(ADMIN_HTML) } else { html_page(LOGIN_HTML) }
+    if s.is_some() {
+        html_page(ADMIN_HTML)
+    } else {
+        html_page(LOGIN_HTML)
+    }
 }
 
 pub async fn redirect_home() -> Redirect {

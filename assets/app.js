@@ -190,6 +190,8 @@ function renderSite() {
   link.textContent = `${location.host}/${s.name}/ ↗`;
   $("site-index").textContent = s.index;
   $("opt-minify").checked = s.minify !== false;
+  $("opt-images").checked = s.images !== false;
+  $("btn-download").href = `${siteApi(s.name)}/download`;
   document.title = `${s.name} — Gestion des sites`;
 }
 
@@ -261,6 +263,15 @@ async function renameSite() {
   } catch (e) { fail(e); }
 }
 
+async function toggleImages(ev) {
+  const on = ev.target.checked;
+  try {
+    await api("PUT", siteApi(cur), { images: on });
+    await loadSites();
+    toast(on ? "Optimisation des images activée" : "Optimisation des images désactivée");
+  } catch (e) { ev.target.checked = !on; fail(e); }
+}
+
 async function toggleMinify(ev) {
   const on = ev.target.checked;
   try {
@@ -300,6 +311,7 @@ async function loadFiles() {
     if (!f.dir && /\.html?$/i.test(f.name) && rel !== s.index) {
       acts.append(el("button", { class: "btn ghost small", title: "Afficher ce fichier à /" + cur + "/", onclick: () => setIndex(rel) }, "Définir par défaut"));
     }
+    if (f.dir) acts.append(el("a", { class: "btn ghost small", href: `${siteApi(cur)}/download?path=${encodeURIComponent(rel)}`, download: "" }, "Télécharger"));
     if (!f.dir && isText(f.name)) acts.append(el("button", { class: "btn ghost small", onclick: () => openEditor(rel) }, "Modifier"));
     acts.append(
       el("button", { class: "btn ghost small", onclick: () => renameEntry(rel, f.name) }, "Renommer"),
@@ -361,6 +373,98 @@ async function delEntry(rel, isDir) {
   } catch (e) { fail(e); }
 }
 
+/* Coloration syntaxique légère (HTML, CSS, JS/JSON), sans dépendance externe. */
+const escH = (s) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+const span = (cls, s) => `<span class="t-${cls}">${escH(s)}</span>`;
+
+const JS_KW = new Set(("break case catch class const continue debugger default delete do else export extends finally for function if import in instanceof let new return super switch this throw try typeof var void while with yield async await of static get set from as").split(" "));
+const JS_LIT = new Set(["true", "false", "null", "undefined", "NaN", "Infinity"]);
+const JS_RE = /(\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$))|("(?:\\[\s\S]|[^"\\\n])*"?|'(?:\\[\s\S]|[^'\\\n])*'?|`(?:\\[\s\S]|[^`\\])*`?)|(\b(?:0[xX][\da-fA-F_]+|\d[\d_]*\.?\d*(?:[eE][+-]?\d+)?n?)\b)|([A-Za-z_$][\w$]*)(\s*\()?/g;
+function hlJS(src) {
+  let out = "", last = 0;
+  for (const m of src.matchAll(JS_RE)) {
+    out += escH(src.slice(last, m.index));
+    last = m.index + m[0].length;
+    if (m[1]) out += span("com", m[1]);
+    else if (m[2]) out += span("str", m[2]);
+    else if (m[3]) out += span("num", m[3]);
+    else {
+      const w = m[4], paren = m[5] || "";
+      if (JS_KW.has(w)) out += span("kw", w) + escH(paren);
+      else if (JS_LIT.has(w)) out += span("num", w) + escH(paren);
+      else if (paren) out += span("fn", w) + escH(paren);
+      else out += escH(w);
+    }
+  }
+  return out + escH(src.slice(last));
+}
+
+const CSS_RE = /(\/\*[\s\S]*?(?:\*\/|$))|("(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?)|(@[\w-]+)|(#[\da-fA-F]{3,8}\b|-?\d*\.?\d+(?:%|[a-zA-Z]+)?)|([\w-]+)(?=\s*:(?!:)[^;{}]*[;}])|([{};:,()>+~])/g;
+function hlCSS(src) {
+  let out = "", last = 0;
+  for (const m of src.matchAll(CSS_RE)) {
+    out += escH(src.slice(last, m.index));
+    last = m.index + m[0].length;
+    if (m[1]) out += span("com", m[1]);
+    else if (m[2]) out += span("str", m[2]);
+    else if (m[3]) out += span("kw", m[3]);
+    else if (m[4]) out += span("num", m[4]);
+    else if (m[5]) out += span("prop", m[5]);
+    else out += span("punct", m[6]);
+  }
+  return out + escH(src.slice(last));
+}
+
+function hlTag(tag) {
+  // tag = "<name attr=val ...>" (ou partiel)
+  const m = tag.match(/^(<\/?)([\w:-]*)([\s\S]*?)(\/?>)?$/);
+  if (!m) return escH(tag);
+  let attrs = "";
+  let last = 0;
+  const ATTR = /([^\s=<>"'\/]+)(\s*=\s*)?("[^"]*"?|'[^']*'?|[^\s>"']+)?/g;
+  for (const a of m[3].matchAll(ATTR)) {
+    attrs += escH(m[3].slice(last, a.index));
+    last = a.index + a[0].length;
+    attrs += span("attr", a[1]) + (a[2] ? escH(a[2]) : "") + (a[3] ? span("str", a[3]) : "");
+  }
+  attrs += escH(m[3].slice(last));
+  return span("punct", m[1]) + span("tag", m[2]) + attrs + (m[4] ? span("punct", m[4]) : "");
+}
+
+function hlHTML(src) {
+  let out = "", i = 0;
+  const RE = /<!--[\s\S]*?(?:-->|$)|<![^>]*>?|<\/?[\w:-]+(?:"[^"]*"|'[^']*'|[^'">])*>?/g;
+  let m;
+  while ((m = RE.exec(src))) {
+    out += escH(src.slice(i, m.index));
+    const t = m[0];
+    i = m.index + t.length;
+    if (t.startsWith("<!--")) { out += span("com", t); continue; }
+    if (t.startsWith("<!")) { out += span("kw", t); continue; }
+    out += hlTag(t);
+    // Contenu des balises <style> et <script> coloré avec le bon langage.
+    const open = t.match(/^<(style|script)\b/i);
+    if (open && !t.endsWith("/>")) {
+      const end = src.slice(i).search(new RegExp(`</${open[1]}\\s*>`, "i"));
+      const body = end < 0 ? src.slice(i) : src.slice(i, i + end);
+      out += open[1].toLowerCase() === "style" ? hlCSS(body) : hlJS(body);
+      i += body.length;
+      RE.lastIndex = i;
+    }
+  }
+  return out + escH(src.slice(i));
+}
+
+function langOf(path) {
+  const ext = (path.split(".").pop() || "").toLowerCase();
+  if (["html", "htm", "svg", "xml", "vue"].includes(ext)) return "html";
+  if (["css", "scss", "less"].includes(ext)) return "css";
+  if (["js", "mjs", "json", "ts", "jsx", "tsx", "webmanifest", "map"].includes(ext)) return "js";
+  return null;
+}
+const HL = { html: hlHTML, css: hlCSS, js: hlJS };
+const HL_MAX = 300 * 1024; // au-delà, coloration désactivée (fluidité)
+
 /* ---------- Éditeur ---------- */
 const TEXT_EXT = new Set(["html", "htm", "css", "js", "mjs", "json", "txt", "md", "svg", "xml", "csv",
   "webmanifest", "map", "ts", "scss", "less", "yml", "yaml", "toml", "ini", "htaccess", "gitignore", "env", "vue", "jsx", "tsx"]);
@@ -369,9 +473,17 @@ const isText = (name) => {
   return i >= 0 ? TEXT_EXT.has(name.slice(i + 1).toLowerCase()) : !/\.[a-z0-9]+$/i.test(name);
 };
 
-const ed = { site: null, path: null, saved: "", busy: false };
+const ed = { site: null, path: null, saved: "", busy: false, lang: null, preview: localStorage.getItem("preview") === "1", draftTimer: 0, hlFrame: 0, hasDraft: false };
 const edText = () => $("ed-text");
 const edDirty = () => ed.path !== null && edText().value !== ed.saved;
+
+function edHighlight() {
+  ed.hlFrame = 0;
+  const v = edText().value;
+  const code = $("ed-hl");
+  if (!ed.lang || v.length > HL_MAX) { code.textContent = v + "\n"; return; }
+  code.innerHTML = HL[ed.lang](v) + "\n"; // contenu échappé par le surligneur
+}
 
 function edUpdate() {
   const t = edText();
@@ -384,6 +496,71 @@ function edUpdate() {
   const st = $("ed-status");
   st.textContent = edDirty() ? "● modifié" : "";
   st.className = edDirty() ? "dirty" : "muted";
+  if (!ed.hlFrame) ed.hlFrame = requestAnimationFrame(edHighlight);
+}
+
+function edSyncScroll() {
+  const t = edText(), pre = $("ed-hl").parentElement;
+  pre.scrollTop = t.scrollTop;
+  pre.scrollLeft = t.scrollLeft;
+  $("ed-lines").scrollTop = t.scrollTop;
+}
+
+/* Aperçu : page HTML éditée, ou page d'accueil du site pour un CSS/JS. */
+function previewUrl() {
+  const isPage = /\.html?$/i.test(ed.path);
+  return `/_admin/preview/${encodeURIComponent(ed.site)}/${isPage ? enc(ed.path) : ""}`;
+}
+
+function reloadPreview() {
+  const f = $("ed-frame");
+  if (!ed.preview || ed.path === null) return;
+  let y = 0;
+  try { y = f.contentWindow.scrollY || 0; } catch {}
+  f.onload = () => { try { f.contentWindow.scrollTo(0, y); } catch {} };
+  const url = previewUrl();
+  if (f.dataset.url === url) {
+    try { f.contentWindow.location.reload(); return; } catch {}
+  }
+  f.dataset.url = url;
+  f.src = url;
+}
+
+function setPreview(on) {
+  ed.preview = on;
+  localStorage.setItem("preview", on ? "1" : "0");
+  $("ed-preview").classList.toggle("active", on);
+  $("editor").classList.toggle("with-preview", on);
+  if (on) { sendDraft(); }
+  else { const f = $("ed-frame"); f.src = "about:blank"; delete f.dataset.url; }
+}
+
+// Envoie le contenu non enregistré au serveur puis rafraîchit l'aperçu.
+async function sendDraft() {
+  clearTimeout(ed.draftTimer);
+  if (!ed.preview || ed.path === null) return;
+  const site = ed.site, path = ed.path;
+  try {
+    if (edDirty()) {
+      const r = await fetch(`${siteApi(site)}/draft?path=${encodeURIComponent(path)}`, {
+        method: "PUT",
+        headers: { "X-CSRF-Token": csrf, "Content-Type": "text/plain; charset=utf-8" },
+        body: edText().value,
+        credentials: "same-origin",
+      });
+      if (!r.ok) return;
+      ed.hasDraft = true;
+    } else if (ed.hasDraft) {
+      await dropDraft();
+    }
+  } catch { return; }
+  if (ed.site === site && ed.path === path) reloadPreview();
+}
+
+async function dropDraft() {
+  if (!ed.hasDraft || ed.path === null) return;
+  ed.hasDraft = false;
+  try { await api("DELETE", `${siteApi(ed.site)}/draft?path=${encodeURIComponent(ed.path)}`); } catch {}
 }
 
 async function openEditor(rel) {
@@ -391,7 +568,7 @@ async function openEditor(rel) {
   try {
     content = (await api("GET", `${siteApi(cur)}/content?path=${encodeURIComponent(rel)}`)).content;
   } catch (e) { return fail(e); }
-  Object.assign(ed, { site: cur, path: rel, saved: content });
+  Object.assign(ed, { site: cur, path: rel, saved: content, lang: langOf(rel), hasDraft: false });
   $("ed-path").textContent = `${cur}/${rel}`;
   $("ed-open").href = `/${cur}/${enc(rel)}`;
   const t = edText();
@@ -400,6 +577,9 @@ async function openEditor(rel) {
   t.setSelectionRange(0, 0);
   t.scrollTop = 0;
   edUpdate();
+  edHighlight();
+  edSyncScroll();
+  setPreview(ed.preview);
   t.focus();
 }
 
@@ -424,7 +604,9 @@ async function saveEditor() {
   try {
     await putContent(ed.site, ed.path, content, false);
     ed.saved = content;
+    ed.hasDraft = false; // le serveur supprime le brouillon à l'enregistrement
     edUpdate();
+    reloadPreview();
     toast("Enregistré");
   } catch (e) { fail(e); }
   finally { ed.busy = false; $("ed-save").disabled = false; }
@@ -435,15 +617,22 @@ async function closeEditor() {
     const ok = await ask({ title: "Fermer sans enregistrer ?", text: "Les modifications non enregistrées seront perdues.", ok: "Fermer", danger: true });
     if (!ok) return;
   }
+  clearTimeout(ed.draftTimer);
+  await dropDraft();
   $("editor").hidden = true;
+  const f = $("ed-frame"); f.src = "about:blank"; delete f.dataset.url;
   ed.path = null;
   if (cur) loadFiles();
 }
 
 function setupEditor() {
   const t = edText();
-  t.addEventListener("input", edUpdate);
-  t.addEventListener("scroll", () => { $("ed-lines").scrollTop = t.scrollTop; });
+  t.addEventListener("input", () => {
+    edUpdate();
+    clearTimeout(ed.draftTimer);
+    if (ed.preview) ed.draftTimer = setTimeout(sendDraft, 450);
+  });
+  t.addEventListener("scroll", edSyncScroll);
   t.addEventListener("keydown", (e) => {
     if (e.key === "Tab" && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
@@ -456,7 +645,7 @@ function setupEditor() {
       } else {
         t.setRangeText("  ", a, b, "end");
       }
-      edUpdate();
+      t.dispatchEvent(new Event("input"));
     } else if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) {
       // Conserve l'indentation de la ligne courante
       const { selectionStart: a, selectionEnd: b, value: v } = t;
@@ -465,7 +654,7 @@ function setupEditor() {
       if (indent) {
         e.preventDefault();
         t.setRangeText("\n" + indent, a, b, "end");
-        edUpdate();
+        t.dispatchEvent(new Event("input"));
       }
     }
   });
@@ -476,6 +665,7 @@ function setupEditor() {
   });
   $("ed-save").onclick = saveEditor;
   $("ed-close").onclick = closeEditor;
+  $("ed-preview").onclick = () => setPreview(!ed.preview);
   window.addEventListener("beforeunload", (e) => { if (edDirty()) e.preventDefault(); });
 }
 
@@ -518,7 +708,20 @@ async function loadStats() {
   $("st-visitors").textContent = nf.format(d.visitors);
   $("st-views").textContent = nf.format(d.views);
   $("st-today").textContent = nf.format(d.today.visitors);
-  drawChart(d.days);
+  $("st-today").parentElement.hidden = d.hourly;
+  drawChart(d.days, d.hourly);
+  renderBreakdown("bd-sources", d.sources, (n) => n === "Accès direct" ? el("span", { class: "muted" }, n)
+    : el("a", { href: "https://" + n, target: "_blank", rel: "noopener noreferrer" }, n));
+  renderBreakdown("bd-countries", d.countries, (code) => {
+    if (code === "??") return el("span", { class: "muted" }, "Inconnu");
+    const flag = String.fromCodePoint(...[...code].map((c) => 0x1f1a5 + c.charCodeAt(0)));
+    let label = code;
+    try { label = regionNames.of(code) || code; } catch {}
+    return el("span", { class: "bd-name" }, flag + " " + label);
+  });
+  renderBreakdown("bd-devices", d.devices);
+  renderBreakdown("bd-browsers", d.browsers);
+  renderBreakdown("bd-systems", d.systems);
   const tb = $("top-pages");
   tb.replaceChildren();
   if (!d.top.length) tb.append(el("tr", {}, el("td", { class: "muted" }, "Aucune visite sur cette période.")));
@@ -532,6 +735,25 @@ async function loadStats() {
       el("td", {}, link),
       el("td", { class: "bar-cell" }, bar),
       el("td", { class: "num" }, nf.format(p.views)),
+    ));
+  }
+}
+
+const regionNames = new Intl.DisplayNames(["fr"], { type: "region" });
+
+// Liste « nom — barre — nombre (pourcentage) ».
+function renderBreakdown(id, items, label) {
+  const tb = $(id);
+  tb.replaceChildren();
+  if (!items.length) { tb.append(el("tr", {}, el("td", { class: "muted" }, "Aucune donnée."))); return; }
+  const total = items.reduce((a, x) => a + x.count, 0) || 1, max = items[0].count || 1;
+  for (const it of items) {
+    const bar = el("div", { class: "hbar" });
+    bar.style.width = (it.count / max * 100).toFixed(1) + "%";
+    tb.append(el("tr", {},
+      el("td", {}, label ? label(it.name) : el("span", { class: "bd-name" }, it.name)),
+      el("td", { class: "bar-cell" }, bar),
+      el("td", { class: "num" }, `${nf.format(it.count)} · ${Math.round(it.count / total * 100)} %`),
     ));
   }
 }
@@ -551,7 +773,8 @@ function niceMax(v) {
   return 10 * p;
 }
 
-function drawChart(days) {
+function drawChart(days, hourly = false) {
+  const lbl = (d, long) => hourly ? (long ? `${fmtDay(d.date, true)}, ${d.hour} h – ${d.hour + 1} h` : `${d.hour} h`) : fmtDay(d.date, long);
   const box = $("chart"), tip = $("chart-tip");
   const W = Math.max(box.clientWidth, 300), H = 240, L = 40, R = 8, T = 8, B = 24;
   const cw = W - L - R, ch = H - T - B;
@@ -571,11 +794,13 @@ function drawChart(days) {
     if (hv > 0) svg.append(sv("rect", { class: "b-views", x, width: bw, y: T + ch - hv, height: hv, rx: Math.min(3, bw / 3) }));
     if (hu > 0) svg.append(sv("rect", { class: "b-vis", x, width: bw, y: T + ch - hu, height: hu, rx: Math.min(3, bw / 3) }));
   });
-  const ticks = days.length <= 7 ? days.map((_, i) => i) : [0, Math.floor((days.length - 1) / 2), days.length - 1];
+  const ticks = hourly ? days.map((_, i) => i).filter((i) => i % 4 === 3 || i === days.length - 1)
+    : days.length <= 7 ? days.map((_, i) => i) : [0, Math.floor((days.length - 1) / 2), days.length - 1];
   for (const i of ticks) {
-    const anchor = i === 0 && days.length > 7 ? "start" : i === days.length - 1 && days.length > 7 ? "end" : "middle";
+    const edge = !hourly && days.length > 7;
+    const anchor = i === 0 && edge ? "start" : i === days.length - 1 && edge ? "end" : "middle";
     const x = anchor === "start" ? L : anchor === "end" ? W - R : L + i * step + step / 2;
-    svg.append(sv("text", { class: "axis", x, y: H - 6, "text-anchor": anchor }, fmtDay(days[i].date)));
+    svg.append(sv("text", { class: "axis", x, y: H - 6, "text-anchor": anchor }, lbl(days[i])));
   }
   svg.addEventListener("mousemove", (e) => {
     const r = svg.getBoundingClientRect();
@@ -584,7 +809,7 @@ function drawChart(days) {
     if (i < 0 || i >= days.length) { tip.hidden = true; hover.setAttribute("x", -1000); return; }
     const d = days[i];
     hover.setAttribute("x", L + i * step);
-    tip.textContent = `${fmtDay(d.date, true)} · ${nf.format(d.visitors)} visiteur${d.visitors > 1 ? "s" : ""} · ${nf.format(d.views)} vue${d.views > 1 ? "s" : ""}`;
+    tip.textContent = `${lbl(d, true)} · ${nf.format(d.visitors)} visiteur${d.visitors > 1 ? "s" : ""} · ${nf.format(d.views)} vue${d.views > 1 ? "s" : ""}`;
     tip.hidden = false;
     const pr = box.parentElement.getBoundingClientRect();
     tip.style.left = Math.min(Math.max(e.clientX - pr.left, 90), pr.width - 90) + "px";
@@ -710,6 +935,7 @@ async function init() {
   $("btn-newfile").onclick = newFile;
   $("btn-rename-site").onclick = renameSite;
   $("opt-minify").onchange = toggleMinify;
+  $("opt-images").onchange = toggleImages;
   setupEditor();
   for (const b of document.querySelectorAll(".tab")) b.onclick = () => showTab(b.dataset.tab);
   for (const b of document.querySelectorAll("#period button")) b.onclick = () => {

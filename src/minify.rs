@@ -142,7 +142,10 @@ fn css(code: &str) -> Option<String> {
     use lightningcss::stylesheet::{MinifyOptions, ParserOptions, PrinterOptions, StyleSheet};
     let mut sheet = StyleSheet::parse(code, ParserOptions::default()).ok()?;
     sheet.minify(MinifyOptions::default()).ok()?;
-    let popt = PrinterOptions { minify: true, ..Default::default() };
+    let popt = PrinterOptions {
+        minify: true,
+        ..Default::default()
+    };
     sheet.to_css(popt).ok().map(|r| r.code)
 }
 
@@ -170,7 +173,10 @@ fn js(code: &str) -> Option<String> {
         compress: Some(CompressOptions::safest()),
     })
     .minify(&allocator, &mut program);
-    let opts = CodegenOptions { minify: true, ..CodegenOptions::default() };
+    let opts = CodegenOptions {
+        minify: true,
+        ..CodegenOptions::default()
+    };
     Some(Codegen::new().with_options(opts).build(&program).code)
 }
 
@@ -186,17 +192,27 @@ mod tests {
         let js = String::from_utf8(
             minify(b"var globalCounter = 0;\nfunction increment(amount) {\n  var result = globalCounter + amount;\n  return result;\n}\n", Kind::Js).unwrap(),
         ).unwrap();
-        assert!(js.contains("globalCounter") && js.contains("increment"), "{js}");
+        assert!(
+            js.contains("globalCounter") && js.contains("increment"),
+            "{js}"
+        );
         assert!(js.len() < 90, "{js}");
 
-        let m = minify(b"import { a } from './a.js';\nexport const value = a + 1;\n", Kind::Js).unwrap();
+        let m = minify(
+            b"import { a } from './a.js';\nexport const value = a + 1;\n",
+            Kind::Js,
+        )
+        .unwrap();
         assert!(String::from_utf8(m).unwrap().contains("import"));
 
         let html = String::from_utf8(minify(
             b"<!doctype html>\n<html>\n  <head>\n    <style>\n      p { color: #ff0000; }\n    </style>\n  </head>\n  <body>\n    <!-- commentaire -->\n    <p>Bonjour   le monde</p>\n  </body>\n</html>\n",
             Kind::Html,
         ).unwrap()).unwrap();
-        assert!(!html.contains("commentaire") && html.contains("p{color:red}"), "{html}");
+        assert!(
+            !html.contains("commentaire") && html.contains("p{color:red}"),
+            "{html}"
+        );
 
         // Code invalide : pas de minification (le fichier sera servi tel quel).
         assert!(minify(b"function ( {", Kind::Js).is_none());

@@ -32,6 +32,8 @@ oxc_parser = "=0.95.0"
 oxc_span = "=0.95.0"
 httpdate = "1.0.3"
 jiff = { version = "1.1.0", default-features = false, features = ["std", "tz-system", "tzdb-bundle-always"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+webp = { version = "0.3.1", default-features = false }
 
 [profile.release]
 opt-level = 3

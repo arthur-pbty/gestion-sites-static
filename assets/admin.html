@@ -40,6 +40,10 @@
           <label class="check" title="Les visiteurs reçoivent le HTML, CSS et JS minifiés (vos fichiers ne sont pas modifiés)">
             <input type="checkbox" id="opt-minify"> Minifier le code
           </label>
+          <label class="check" title="Les PNG/JPEG sont envoyés en WebP (plus léger) aux navigateurs compatibles ; vos fichiers ne sont pas modifiés">
+            <input type="checkbox" id="opt-images"> Optimiser les images
+          </label>
+          <a class="btn ghost small" id="btn-download" download>Télécharger (.zip)</a>
           <button class="btn ghost small" id="btn-rename-site">Renommer</button>
           <button class="btn ghost small" id="btn-index" title="Fichier affiché à l'adresse du site">
             Page par défaut : <strong id="site-index"></strong>
@@ -85,6 +89,7 @@
       <div id="tab-stats" hidden>
         <div class="toolbar">
           <div class="seg" id="period">
+            <button data-days="1">24 h</button>
             <button data-days="7">7 jours</button>
             <button data-days="30" class="active">30 jours</button>
             <button data-days="90">90 jours</button>
@@ -105,9 +110,31 @@
           <div class="chart" id="chart"></div>
           <div class="chart-tip" id="chart-tip" hidden></div>
         </div>
-        <div class="panel">
-          <h3 class="panel-title">Pages les plus vues</h3>
-          <table class="files"><tbody id="top-pages"></tbody></table>
+        <div class="panels">
+          <div class="panel">
+            <h3 class="panel-title">Pages les plus vues</h3>
+            <table class="files"><tbody id="top-pages"></tbody></table>
+          </div>
+          <div class="panel">
+            <h3 class="panel-title">Sources</h3>
+            <table class="files"><tbody id="bd-sources"></tbody></table>
+          </div>
+          <div class="panel">
+            <h3 class="panel-title">Pays <span class="muted small-text" title="Déduit de la langue du navigateur (aucune géolocalisation par IP)">ⓘ d'après la langue</span></h3>
+            <table class="files"><tbody id="bd-countries"></tbody></table>
+          </div>
+          <div class="panel">
+            <h3 class="panel-title">Appareils</h3>
+            <table class="files"><tbody id="bd-devices"></tbody></table>
+          </div>
+          <div class="panel">
+            <h3 class="panel-title">Navigateurs</h3>
+            <table class="files"><tbody id="bd-browsers"></tbody></table>
+          </div>
+          <div class="panel">
+            <h3 class="panel-title">Systèmes</h3>
+            <table class="files"><tbody id="bd-systems"></tbody></table>
+          </div>
         </div>
       </div>
     </section>
@@ -121,14 +148,21 @@
       <span id="ed-status" class="muted"></span>
     </div>
     <div class="editor-actions">
+      <button class="btn ghost small toggle" id="ed-preview" title="Aperçu en direct pendant la frappe">Aperçu</button>
       <a id="ed-open" class="btn ghost small" target="_blank" rel="noopener">Voir ↗</a>
       <button class="btn ghost small" id="ed-close">Fermer</button>
       <button class="btn primary small" id="ed-save">Enregistrer</button>
     </div>
   </header>
   <div class="editor-body">
-    <pre id="ed-lines" class="ed-lines" aria-hidden="true"></pre>
-    <textarea id="ed-text" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea>
+    <div class="ed-pane">
+      <pre id="ed-lines" class="ed-lines" aria-hidden="true"></pre>
+      <div class="ed-code">
+        <pre class="ed-hl" aria-hidden="true"><code id="ed-hl"></code></pre>
+        <textarea id="ed-text" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off"></textarea>
+      </div>
+    </div>
+    <iframe id="ed-frame" class="ed-frame" title="Aperçu" src="about:blank"></iframe>
   </div>
 </section>
 

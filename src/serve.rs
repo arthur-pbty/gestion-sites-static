@@ -14,12 +14,26 @@ use std::net::SocketAddr;
 
 use axum::extract::ConnectInfo;
 
-use crate::{State, minify, sites::valid_name, stats, util::{client_ip, safe_rel}};
+use crate::{
+    State, images, minify,
+    sites::valid_name,
+    stats,
+    util::{client_ip, safe_rel},
+};
 
 /// Caractères à encoder dans un chemin d'URL de redirection.
 const PATH_SET: &AsciiSet = &CONTROLS
-    .add(b' ').add(b'"').add(b'#').add(b'<').add(b'>').add(b'?').add(b'`')
-    .add(b'{').add(b'}').add(b'%').add(b'\\');
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'<')
+    .add(b'>')
+    .add(b'?')
+    .add(b'`')
+    .add(b'{')
+    .add(b'}')
+    .add(b'%')
+    .add(b'\\');
 
 const SANDBOX_CSP: &str = "sandbox allow-scripts allow-forms allow-popups \
 allow-popups-to-escape-sandbox allow-modals allow-downloads";
@@ -63,7 +77,9 @@ pub async fn serve_site(
     if !valid_name(name) {
         return not_found();
     }
-    let Some(meta) = st.sites.get(name) else { return not_found() };
+    let Some(meta) = st.sites.get(name) else {
+        return not_found();
+    };
     let root = st.sites.dir(name);
 
     // `/nom` → `/nom/` : indispensable pour que les liens relatifs (css/, js/, img/...)
@@ -82,8 +98,12 @@ pub async fn serve_site(
         }
         root.join(&meta.index)
     } else {
-        let Ok(decoded) = percent_decode_str(sub).decode_utf8() else { return not_found() };
-        let Some(rel) = safe_rel(&decoded) else { return not_found() };
+        let Ok(decoded) = percent_decode_str(sub).decode_utf8() else {
+            return not_found();
+        };
+        let Some(rel) = safe_rel(&decoded) else {
+            return not_found();
+        };
         // Fichiers cachés (.env, .git, .htaccess…) jamais servis, sauf .well-known.
         if rel.components().any(|c| {
             let s = c.as_os_str().to_string_lossy();
@@ -121,37 +141,116 @@ pub async fn serve_site(
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
     // Infos pour les statistiques, extraites avant que la requête soit consommée.
-    let visit = (is_html && req.method() == Method::GET).then(|| {
-        let h = req.headers();
-        let ua = h.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-        let prefetch = h.get("sec-purpose").or_else(|| h.get("purpose")).is_some();
-        let skip = prefetch || stats::is_bot(&ua) || st.auth.is_admin(h, st.cfg.cookie_secure);
-        let page = percent_decode_str(sub).decode_utf8_lossy().into_owned();
-        // `/nom/` et `/nom/index.html` sont la même page.
-        let page = if page == meta.index { String::new() } else { page };
-        (!skip).then(|| (format!("/{page}"), client_ip(h, &conn, st.cfg.trust_proxy), ua))
-    }).flatten();
+    let visit = (is_html && req.method() == Method::GET)
+        .then(|| {
+            let h = req.headers();
+            let ua = h
+                .get(header::USER_AGENT)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let prefetch = h.get("sec-purpose").or_else(|| h.get("purpose")).is_some();
+            let skip = prefetch || stats::is_bot(&ua) || st.auth.is_admin(h, st.cfg.cookie_secure);
+            let page = percent_decode_str(sub).decode_utf8_lossy().into_owned();
+            // `/nom/` et `/nom/index.html` sont la même page.
+            let page = if page == meta.index {
+                String::new()
+            } else {
+                page
+            };
+            // Source : domaine du référent s'il est externe.
+            let host = h
+                .get(header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            let referrer = h
+                .get(header::REFERER)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|r| r.split_once("://"))
+                .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(""))
+                .filter(|r| !r.is_empty() && !r.eq_ignore_ascii_case(host))
+                .map(|r| {
+                    let r = r
+                        .rsplit_once('@')
+                        .map_or(r, |(_, x)| x)
+                        .to_ascii_lowercase();
+                    r.strip_prefix("www.").map(str::to_string).unwrap_or(r)
+                });
+            let lang = h
+                .get(header::ACCEPT_LANGUAGE)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            (!skip).then(|| {
+                (
+                    format!("/{page}"),
+                    client_ip(h, &conn, st.cfg.trust_proxy),
+                    ua,
+                    referrer,
+                    lang,
+                )
+            })
+        })
+        .flatten();
 
-    let mut res = match minify::Kind::of(&file).filter(|_| meta.minify) {
-        Some(kind) => match st.minify.get(&file, kind).await {
-            Some(entry) => minified_response(&req, kind, entry),
+    let webp = meta.images && images::is_convertible(&file);
+    let accepts_webp = webp
+        && req
+            .headers()
+            .get(header::ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|a| a.contains("image/webp"));
+
+    let mut res = if accepts_webp {
+        let rel = file.strip_prefix(&root).unwrap_or(&file).to_path_buf();
+        match st.images.variant(name, &rel, &file).await {
+            Some(v) => serve_raw(&v, req).await,
             None => serve_raw(&file, req).await,
-        },
-        None => serve_raw(&file, req).await,
+        }
+    } else {
+        match minify::Kind::of(&file).filter(|_| meta.minify) {
+            Some(kind) => match st.minify.get(&file, kind).await {
+                Some(entry) => minified_response(&req, kind, entry),
+                None => serve_raw(&file, req).await,
+            },
+            None => serve_raw(&file, req).await,
+        }
     };
-    if let Some((page, ip, ua)) = visit {
+    if webp {
+        // Le contenu dépend de l'en-tête Accept (WebP ou original).
+        res.headers_mut()
+            .insert(header::VARY, HeaderValue::from_static("Accept"));
+    }
+    if let Some((page, ip, ua, referrer, lang)) = visit {
         if matches!(res.status(), StatusCode::OK | StatusCode::NOT_MODIFIED) {
-            st.stats.record(name, &page, ip, &ua);
+            st.stats.record(
+                name,
+                stats::Visit {
+                    page: &page,
+                    ip,
+                    ua: &ua,
+                    referrer,
+                    accept_language: lang.as_deref(),
+                },
+            );
         }
     }
     let h = res.headers_mut();
     // Revalidation systématique (ETag/Last-Modified) : les mises à jour sont visibles
     // immédiatement, tout en répondant 304 sans renvoyer le contenu s'il n'a pas changé.
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     if st.cfg.site_isolation {
-        h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(SANDBOX_CSP));
-        h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+        h.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(SANDBOX_CSP),
+        );
+        h.insert(
+            header::ACCESS_CONTROL_ALLOW_ORIGIN,
+            HeaderValue::from_static("*"),
+        );
     }
     res
 }
@@ -173,14 +272,18 @@ async fn serve_raw(file: &std::path::Path, req: Request) -> Response {
 fn minified_response(req: &Request, kind: minify::Kind, e: minify::Entry) -> Response {
     let h = req.headers();
     let not_modified = match h.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) {
-        Some(inm) => inm.split(',').any(|t| t.trim() == e.etag || t.trim() == "*"),
+        Some(inm) => inm
+            .split(',')
+            .any(|t| t.trim() == e.etag || t.trim() == "*"),
         None => h
             .get(header::IF_MODIFIED_SINCE)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| httpdate::parse_http_date(v).ok())
             .is_some_and(|since| {
                 let secs = |t: std::time::SystemTime| {
-                    t.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+                    t.duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0)
                 };
                 secs(e.modified) <= secs(since)
             }),
@@ -189,13 +292,17 @@ fn minified_response(req: &Request, kind: minify::Kind, e: minify::Entry) -> Res
         StatusCode::NOT_MODIFIED.into_response()
     } else if req.method() == Method::HEAD {
         let mut r = StatusCode::OK.into_response();
-        r.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(e.data.len()));
+        r.headers_mut()
+            .insert(header::CONTENT_LENGTH, HeaderValue::from(e.data.len()));
         r
     } else {
         Body::from(e.data).into_response()
     };
     let rh = res.headers_mut();
-    rh.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind.content_type()));
+    rh.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(kind.content_type()),
+    );
     if let Ok(v) = HeaderValue::from_str(&e.etag) {
         rh.insert(header::ETAG, v);
     }

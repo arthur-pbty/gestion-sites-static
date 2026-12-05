@@ -1,6 +1,8 @@
 mod auth;
 mod files;
+mod images;
 mod minify;
+mod preview;
 mod serve;
 mod sites;
 mod stats;
@@ -35,6 +37,8 @@ pub struct AppState {
     pub sites: sites::Sites,
     pub minify: minify::Cache,
     pub stats: stats::Stats,
+    pub images: Arc<images::Images>,
+    pub drafts: preview::Drafts,
 }
 
 pub type State = Arc<AppState>;
@@ -85,8 +89,16 @@ async fn run(data_dir: PathBuf) {
         cookie_secure: env_bool("COOKIE_SECURE", true),
         trust_proxy: env_bool("TRUST_PROXY", false),
         site_isolation: env_bool("SITE_ISOLATION", false),
-        max_upload: env_or("MAX_UPLOAD_MB", "1024").parse::<usize>().unwrap_or(1024) * 1024 * 1024,
-        max_unzip: env_or("MAX_UNZIP_MB", "4096").parse::<u64>().unwrap_or(4096) * 1024 * 1024,
+        max_upload: env_or("MAX_UPLOAD_MB", "1024")
+            .parse::<usize>()
+            .unwrap_or(1024)
+            * 1024
+            * 1024,
+        max_unzip: env_or("MAX_UNZIP_MB", "4096")
+            .parse::<u64>()
+            .unwrap_or(4096)
+            * 1024
+            * 1024,
     };
     for d in [&cfg.data_dir, &cfg.sites_dir, &cfg.tmp_dir] {
         std::fs::create_dir_all(d).expect("impossible de créer le dossier de données");
@@ -95,18 +107,26 @@ async fn run(data_dir: PathBuf) {
     if let Ok(rd) = std::fs::read_dir(&cfg.tmp_dir) {
         for e in rd.flatten() {
             let p = e.path();
-            let _ = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
+            let _ = if p.is_dir() {
+                std::fs::remove_dir_all(p)
+            } else {
+                std::fs::remove_file(p)
+            };
         }
     }
 
     let auth = auth::Auth::load_or_init(&cfg.data_dir).expect("config admin");
     let sites = sites::Sites::load(&cfg.data_dir, &cfg.sites_dir).expect("sites.json");
     if !cfg.cookie_secure {
-        tracing::warn!("COOKIE_SECURE=0 : cookie de session envoyé aussi en HTTP (à n'utiliser qu'en local)");
+        tracing::warn!(
+            "COOKIE_SECURE=0 : cookie de session envoyé aussi en HTTP (à n'utiliser qu'en local)"
+        );
     }
 
     let state: State = Arc::new(AppState {
         stats: stats::Stats::load(&cfg.data_dir),
+        images: Arc::new(images::Images::new(&cfg.data_dir)),
+        drafts: preview::Drafts::default(),
         cfg,
         auth,
         sites,
@@ -120,7 +140,17 @@ async fn run(data_dir: PathBuf) {
         .route("/sites/{name}", put(sites::update).delete(sites::remove))
         .route("/sites/{name}/rename-site", post(sites::rename))
         .route("/sites/{name}/stats", get(stats::get))
-        .route("/sites/{name}/files", get(files::list).delete(files::remove))
+        .route("/sites/{name}/download", get(files::download))
+        .route(
+            "/sites/{name}/draft",
+            put(preview::put_draft)
+                .delete(preview::delete_draft)
+                .layer(DefaultBodyLimit::max(files::MAX_EDIT + 1024)),
+        )
+        .route(
+            "/sites/{name}/files",
+            get(files::list).delete(files::remove),
+        )
         .route(
             "/sites/{name}/content",
             get(files::read_content)
@@ -140,6 +170,8 @@ async fn run(data_dir: PathBuf) {
         .route("/logout", post(auth::logout))
         .route("/app.js", get(util::asset_js))
         .route("/app.css", get(util::asset_css))
+        .route("/preview/{name}/", get(preview::preview_root))
+        .route("/preview/{name}/{*path}", get(preview::preview))
         .nest("/api", api);
 
     let app = Router::new()
@@ -185,10 +217,13 @@ async fn run(data_dir: PathBuf) {
         }
     });
 
-    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .expect("serveur");
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .expect("serveur");
     state.stats.flush().await;
 }
 

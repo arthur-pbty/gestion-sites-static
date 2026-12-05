@@ -78,7 +78,11 @@ pub async fn list(
     }
     entries.sort_by(|a, b| {
         b["dir"].as_bool().cmp(&a["dir"].as_bool()).then_with(|| {
-            a["name"].as_str().unwrap_or("").to_lowercase().cmp(&b["name"].as_str().unwrap_or("").to_lowercase())
+            a["name"]
+                .as_str()
+                .unwrap_or("")
+                .to_lowercase()
+                .cmp(&b["name"].as_str().unwrap_or("").to_lowercase())
         })
     });
     Ok(Json(json!({ "path": q.path, "entries": entries })))
@@ -122,7 +126,9 @@ pub async fn rename(
         return Err(ApiError::bad("Chemin invalide"));
     };
     if to.starts_with(&from) {
-        return Err(ApiError::bad("Impossible de déplacer un dossier dans lui-même"));
+        return Err(ApiError::bad(
+            "Impossible de déplacer un dossier dans lui-même",
+        ));
     }
     let (from, to) = (root.join(from), root.join(to));
     ensure_no_symlink(&root, &from).await?;
@@ -188,10 +194,19 @@ pub async fn upload(
     let mut files = 0usize;
     let mut extracted = 0usize;
 
-    while let Some(field) = mp.next_field().await.map_err(|e| ApiError::bad(e.to_string()))? {
+    while let Some(field) = mp
+        .next_field()
+        .await
+        .map_err(|e| ApiError::bad(e.to_string()))?
+    {
         match field.name() {
             Some("rel") => {
-                pending_rel = Some(field.text().await.map_err(|e| ApiError::bad(e.to_string()))?);
+                pending_rel = Some(
+                    field
+                        .text()
+                        .await
+                        .map_err(|e| ApiError::bad(e.to_string()))?,
+                );
             }
             Some("file") => {
                 let rel_str = pending_rel
@@ -212,7 +227,11 @@ pub async fn upload(
                     .into_temp_path();
                 let mut out = tokio::fs::File::create(&tmp).await?;
                 let mut stream = field;
-                while let Some(chunk) = stream.try_next().await.map_err(|e| ApiError::bad(e.to_string()))? {
+                while let Some(chunk) = stream
+                    .try_next()
+                    .await
+                    .map_err(|e| ApiError::bad(e.to_string()))?
+                {
                     out.write_all(&chunk).await?;
                 }
                 out.flush().await?;
@@ -225,9 +244,10 @@ pub async fn upload(
                     let dest_dir = dest.parent().unwrap_or(&base).to_path_buf();
                     let max = st.cfg.max_unzip;
                     let tmp_path = tmp.to_path_buf();
-                    let n = tokio::task::spawn_blocking(move || extract_zip(&tmp_path, &dest_dir, max))
-                        .await
-                        .map_err(ApiError::internal)??;
+                    let n =
+                        tokio::task::spawn_blocking(move || extract_zip(&tmp_path, &dest_dir, max))
+                            .await
+                            .map_err(ApiError::internal)??;
                     extracted += n;
                     drop(tmp); // supprime le zip temporaire
                 } else {
@@ -235,17 +255,27 @@ pub async fn upload(
                         tokio::fs::create_dir_all(p).await?;
                     }
                     if tokio::fs::metadata(&dest).await.is_ok_and(|m| m.is_dir()) {
-                        return Err(ApiError::bad(format!("Un dossier porte déjà ce nom : {rel_str}")));
+                        return Err(ApiError::bad(format!(
+                            "Un dossier porte déjà ce nom : {rel_str}"
+                        )));
                     }
                     // Remplacement atomique (même système de fichiers que data/).
-                    tmp.persist(&dest).map_err(|e| ApiError::internal(e.error))?;
+                    tmp.persist(&dest)
+                        .map_err(|e| ApiError::internal(e.error))?;
                 }
                 files += 1;
             }
             _ => {} // champ inconnu : ignoré
         }
     }
-    Ok(Json(json!({ "ok": true, "files": files, "extracted": extracted })))
+    // Pré-génère les versions WebP des images importées.
+    if st.sites.get(&name).is_some_and(|m| m.images) {
+        st.images
+            .schedule_dir(name.clone(), root.clone(), base.clone());
+    }
+    Ok(Json(
+        json!({ "ok": true, "files": files, "extracted": extracted }),
+    ))
 }
 
 /// Décompresse une archive en toute sécurité :
@@ -264,15 +294,24 @@ fn extract_zip(zip_path: &Path, dest: &Path, max_total: u64) -> ApiResult<usize>
     // Collecte des chemins valides.
     let mut items: Vec<(usize, PathBuf, bool)> = Vec::with_capacity(ar.len());
     for i in 0..ar.len() {
-        let e = ar.by_index_raw(i).map_err(|e| ApiError::bad(e.to_string()))?;
+        let e = ar
+            .by_index_raw(i)
+            .map_err(|e| ApiError::bad(e.to_string()))?;
         if e.is_symlink() {
             continue;
         }
-        let Some(name) = e.enclosed_name() else { continue };
-        let Some(rel) = name.to_str().and_then(safe_rel) else { continue };
+        let Some(name) = e.enclosed_name() else {
+            continue;
+        };
+        let Some(rel) = name.to_str().and_then(safe_rel) else {
+            continue;
+        };
         let first = rel.components().next().map(|c| c.as_os_str().to_owned());
         let fname = rel.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if first.as_deref() == Some("__MACOSX".as_ref()) || fname == ".DS_Store" || fname == "Thumbs.db" {
+        if first.as_deref() == Some("__MACOSX".as_ref())
+            || fname == ".DS_Store"
+            || fname == "Thumbs.db"
+        {
             continue;
         }
         if rel.as_os_str().is_empty() {
@@ -286,10 +325,13 @@ fn extract_zip(zip_path: &Path, dest: &Path, max_total: u64) -> ApiResult<usize>
         let mut roots = items.iter().map(|(_, p, _)| p.components().next());
         let first = roots.next().flatten();
         let all_same = first.is_some() && roots.all(|r| r == first);
-        let has_nested = items.iter().any(|(_, p, d)| !*d && p.components().count() > 1);
-        let root_is_file = items.iter().any(|(_, p, d)| !*d && p.components().count() == 1);
-        (all_same && has_nested && !root_is_file)
-            .then(|| PathBuf::from(first.unwrap().as_os_str()))
+        let has_nested = items
+            .iter()
+            .any(|(_, p, d)| !*d && p.components().count() > 1);
+        let root_is_file = items
+            .iter()
+            .any(|(_, p, d)| !*d && p.components().count() == 1);
+        (all_same && has_nested && !root_is_file).then(|| PathBuf::from(first.unwrap().as_os_str()))
     };
 
     std::fs::create_dir_all(dest)?;
@@ -334,7 +376,9 @@ fn extract_zip(zip_path: &Path, dest: &Path, max_total: u64) -> ApiResult<usize>
             if total > max_total {
                 drop(out);
                 let _ = std::fs::remove_file(&tmp);
-                return Err(ApiError::bad("Archive trop volumineuse une fois décompressée"));
+                return Err(ApiError::bad(
+                    "Archive trop volumineuse une fois décompressée",
+                ));
             }
             std::io::Write::write_all(&mut out, &buf[..n])?;
         }
@@ -372,12 +416,16 @@ pub async fn read_content(
         return Err(ApiError::bad("Ce n'est pas un fichier"));
     }
     if m.len() as usize > MAX_EDIT {
-        return Err(ApiError::bad("Fichier trop volumineux pour l'éditeur (5 Mo max.)"));
+        return Err(ApiError::bad(
+            "Fichier trop volumineux pour l'éditeur (5 Mo max.)",
+        ));
     }
     let bytes = tokio::fs::read(&path).await?;
     let content = String::from_utf8(bytes)
         .map_err(|_| ApiError::bad("Fichier binaire : il ne peut pas être modifié ici"))?;
-    Ok(Json(json!({ "path": q.path, "content": content, "modified": mtime(&m) })))
+    Ok(Json(
+        json!({ "path": q.path, "content": content, "modified": mtime(&m) }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -418,7 +466,145 @@ pub async fn write_content(
         .map_err(ApiError::internal)?
         .into_temp_path();
     tokio::fs::write(&tmp, body.as_bytes()).await?;
-    tmp.persist(&path).map_err(|e| ApiError::internal(e.error))?;
+    tmp.persist(&path)
+        .map_err(|e| ApiError::internal(e.error))?;
+    if let Some(r) = crate::preview::norm(&q.path) {
+        st.drafts.remove(&name, &r);
+    }
     let m = tokio::fs::metadata(&path).await?;
-    Ok(Json(json!({ "ok": true, "size": m.len(), "modified": mtime(&m) })))
+    Ok(Json(
+        json!({ "ok": true, "size": m.len(), "modified": mtime(&m) }),
+    ))
+}
+
+/// Extensions déjà compressées : stockées telles quelles dans le zip (plus rapide).
+fn already_compressed(p: &Path) -> bool {
+    p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        matches!(
+            e.to_ascii_lowercase().as_str(),
+            "png"
+                | "jpg"
+                | "jpeg"
+                | "gif"
+                | "webp"
+                | "avif"
+                | "zip"
+                | "gz"
+                | "br"
+                | "mp4"
+                | "webm"
+                | "mp3"
+                | "ogg"
+                | "woff"
+                | "woff2"
+                | "pdf"
+        )
+    })
+}
+
+fn build_zip(dir: &Path, out: &Path) -> Result<usize, String> {
+    use zip::{CompressionMethod, write::SimpleFileOptions};
+    let file = std::fs::File::create(out).map_err(|e| e.to_string())?;
+    let mut zw = zip::ZipWriter::new(std::io::BufWriter::new(file));
+    let deflate = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .large_file(true);
+    let stored = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Stored)
+        .large_file(true);
+    let mut stack = vec![dir.to_path_buf()];
+    let mut count = 0;
+    while let Some(d) = stack.pop() {
+        let mut entries: Vec<_> = std::fs::read_dir(&d)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            let p = e.path();
+            let Ok(t) = e.file_type() else { continue };
+            let Some(rel) = p.strip_prefix(dir).ok().and_then(|r| r.to_str()) else {
+                continue;
+            };
+            let rel = rel.replace('\\', "/");
+            if t.is_dir() {
+                zw.add_directory(format!("{rel}/"), deflate)
+                    .map_err(|e| e.to_string())?;
+                stack.push(p);
+            } else if t.is_file() {
+                let opts = if already_compressed(&p) {
+                    stored
+                } else {
+                    deflate
+                };
+                zw.start_file(rel, opts).map_err(|e| e.to_string())?;
+                let mut f = std::fs::File::open(&p).map_err(|e| e.to_string())?;
+                std::io::copy(&mut f, &mut zw).map_err(|e| e.to_string())?;
+                count += 1;
+            }
+        }
+    }
+    zw.finish().map_err(|e| e.to_string())?;
+    Ok(count)
+}
+
+/// Télécharge un site entier (ou un dossier) sous forme d'archive .zip.
+pub async fn download(
+    AxState(st): AxState<State>,
+    _a: Admin,
+    AxPath(name): AxPath<String>,
+    Query(q): Query<PathQuery>,
+) -> ApiResult<axum::response::Response> {
+    use axum::{body::Body, http::header, response::IntoResponse};
+    let root = st.sites.require(&name)?;
+    let dir = target(&root, &q.path)?;
+    ensure_no_symlink(&root, &dir).await?;
+    if !tokio::fs::metadata(&dir).await?.is_dir() {
+        return Err(ApiError::bad("Ce n'est pas un dossier"));
+    }
+    let tmp = tempfile::Builder::new()
+        .prefix("dl-")
+        .suffix(".zip")
+        .tempfile_in(&st.cfg.tmp_dir)
+        .map_err(ApiError::internal)?
+        .into_temp_path();
+    let (d, t) = (dir.clone(), tmp.to_path_buf());
+    tokio::task::spawn_blocking(move || build_zip(&d, &t))
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(ApiError::internal)?;
+    let file = tokio::fs::File::open(&tmp).await?;
+    let len = file.metadata().await?.len();
+    // Sous Linux, le fichier reste lisible après suppression tant qu'il est ouvert.
+    drop(tmp);
+    let base = match dir.file_name().and_then(|n| n.to_str()) {
+        Some(n) if !q.path.is_empty() => format!("{name}-{n}"),
+        _ => name.clone(),
+    };
+    let fname: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let body = Body::from_stream(tokio_util::io::ReaderStream::with_capacity(
+        file,
+        256 * 1024,
+    ));
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/zip".to_string()),
+            (header::CONTENT_LENGTH, len.to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{fname}.zip\""),
+            ),
+        ],
+        body,
+    )
+        .into_response())
 }

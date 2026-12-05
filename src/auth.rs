@@ -138,20 +138,27 @@ pub fn reset_password_cli(data_dir: &Path) -> Result<(), String> {
     print!("Identifiant admin [admin] : ");
     std::io::stdout().flush().ok();
     let mut user = String::new();
-    std::io::stdin().read_line(&mut user).map_err(|e| e.to_string())?;
+    std::io::stdin()
+        .read_line(&mut user)
+        .map_err(|e| e.to_string())?;
     let user = match user.trim() {
         "" => "admin".to_string(),
         u => u.to_string(),
     };
     let pw = rpassword::prompt_password("Nouveau mot de passe : ").map_err(|e| e.to_string())?;
     if pw.chars().count() < MIN_PASSWORD_LEN {
-        return Err(format!("le mot de passe doit faire au moins {MIN_PASSWORD_LEN} caractères"));
+        return Err(format!(
+            "le mot de passe doit faire au moins {MIN_PASSWORD_LEN} caractères"
+        ));
     }
     let pw2 = rpassword::prompt_password("Confirmer : ").map_err(|e| e.to_string())?;
     if pw != pw2 {
         return Err("les mots de passe ne correspondent pas".into());
     }
-    let f = AdminFile { username: user, password_hash: hash_password(&pw)? };
+    let f = AdminFile {
+        username: user,
+        password_hash: hash_password(&pw)?,
+    };
     write_admin(data_dir, &f).map_err(|e| e.to_string())?;
     println!("Mot de passe mis à jour. Redémarrez le serveur pour l'appliquer.");
     Ok(())
@@ -164,7 +171,10 @@ impl Auth {
             Ok(s) => serde_json::from_str(&s).map_err(|e| format!("{}: {e}", path.display()))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let pw = generate_password();
-                let f = AdminFile { username: "admin".into(), password_hash: hash_password(&pw)? };
+                let f = AdminFile {
+                    username: "admin".into(),
+                    password_hash: hash_password(&pw)?,
+                };
                 write_admin(data_dir, &f).map_err(|e| e.to_string())?;
                 eprintln!("\n=== Compte administrateur créé ===");
                 eprintln!("  Identifiant  : admin");
@@ -193,7 +203,8 @@ impl Auth {
         });
         self.attempts.lock().unwrap().retain(|_, a| {
             a.locked_until.is_some_and(|t| t > now)
-                || a.first_fail.is_some_and(|t| now.duration_since(t) < FAIL_WINDOW)
+                || a.first_fail
+                    .is_some_and(|t| now.duration_since(t) < FAIL_WINDOW)
         });
     }
 
@@ -215,9 +226,8 @@ impl Auth {
 
     /// Indique si la requête vient de l'admin connecté (sans prolonger la session).
     pub fn is_admin(&self, headers: &HeaderMap, secure: bool) -> bool {
-        read_cookie(headers, cookie_name(secure)).is_some_and(|t| {
-            self.sessions.lock().unwrap().contains_key(&token_key(t))
-        })
+        read_cookie(headers, cookie_name(secure))
+            .is_some_and(|t| self.sessions.lock().unwrap().contains_key(&token_key(t)))
     }
 
     fn create_session(&self) -> String {
@@ -230,7 +240,14 @@ impl Auth {
                 map.remove(&oldest);
             }
         }
-        map.insert(token_key(&token), Session { csrf, created: now, last_seen: now });
+        map.insert(
+            token_key(&token),
+            Session {
+                csrf,
+                created: now,
+                last_seen: now,
+            },
+        );
         token
     }
 
@@ -253,7 +270,9 @@ impl Auth {
         }
         let now = Instant::now();
         let a = map.entry(ip).or_default();
-        if a.first_fail.is_none_or(|t| now.duration_since(t) >= FAIL_WINDOW) {
+        if a.first_fail
+            .is_none_or(|t| now.duration_since(t) >= FAIL_WINDOW)
+        {
             a.fails = 0;
             a.first_fail = Some(now);
         }
@@ -307,7 +326,11 @@ fn same_origin(headers: &HeaderMap) -> bool {
 }
 
 fn unauthorized() -> Response {
-    ApiError(StatusCode::UNAUTHORIZED, "Session expirée, reconnectez-vous".into()).into_response()
+    ApiError(
+        StatusCode::UNAUTHORIZED,
+        "Session expirée, reconnectez-vous".into(),
+    )
+    .into_response()
 }
 
 /// Session facultative (utilisée par la page `/`).
@@ -317,7 +340,9 @@ impl FromRequestParts<State> for MaybeSession {
     type Rejection = std::convert::Infallible;
     async fn from_request_parts(parts: &mut Parts, st: &State) -> Result<Self, Self::Rejection> {
         let name = cookie_name(st.cfg.cookie_secure);
-        Ok(Self(read_cookie(&parts.headers, name).and_then(|t| st.auth.check(t))))
+        Ok(Self(
+            read_cookie(&parts.headers, name).and_then(|t| st.auth.check(t)),
+        ))
     }
 }
 
@@ -341,11 +366,16 @@ impl FromRequestParts<State> for Admin {
                 .map(|v| v.as_bytes())
                 .unwrap_or_default();
             if !bool::from(given.ct_eq(csrf.as_bytes())) || !same_origin(&parts.headers) {
-                return Err(ApiError(StatusCode::FORBIDDEN, "Requête refusée (CSRF)".into())
-                    .into_response());
+                return Err(
+                    ApiError(StatusCode::FORBIDDEN, "Requête refusée (CSRF)".into())
+                        .into_response(),
+                );
             }
         }
-        Ok(Self { token: token.to_string(), csrf })
+        Ok(Self {
+            token: token.to_string(),
+            csrf,
+        })
     }
 }
 
@@ -368,10 +398,14 @@ pub async fn login(
     if let Some(secs) = st.auth.locked_for(ip) {
         let mut r = ApiError(
             StatusCode::TOO_MANY_REQUESTS,
-            format!("Trop de tentatives. Réessayez dans {} min.", secs.div_ceil(60)),
+            format!(
+                "Trop de tentatives. Réessayez dans {} min.",
+                secs.div_ceil(60)
+            ),
         )
         .into_response();
-        r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(secs));
+        r.headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from(secs));
         return r;
     }
     if body.username.len() > 128 || body.password.len() > 1024 {
@@ -386,9 +420,17 @@ pub async fn login(
         let a = &st2.auth;
         let user_ok: bool = body.username.as_bytes().ct_eq(a.username.as_bytes()).into();
         // Toujours calculer un hash, même si l'identifiant est faux (temps constant).
-        let hash = if user_ok { &a.password_hash } else { &a.dummy_hash };
+        let hash = if user_ok {
+            &a.password_hash
+        } else {
+            &a.dummy_hash
+        };
         let pw_ok = PasswordHash::new(hash)
-            .map(|h| Argon2::default().verify_password(body.password.as_bytes(), &h).is_ok())
+            .map(|h| {
+                Argon2::default()
+                    .verify_password(body.password.as_bytes(), &h)
+                    .is_ok()
+            })
             .unwrap_or(false);
         user_ok && pw_ok
     })
@@ -398,8 +440,11 @@ pub async fn login(
     if !ok {
         st.auth.record_fail(ip);
         tracing::warn!("échec de connexion depuis {ip}");
-        return ApiError(StatusCode::UNAUTHORIZED, "Identifiant ou mot de passe incorrect".into())
-            .into_response();
+        return ApiError(
+            StatusCode::UNAUTHORIZED,
+            "Identifiant ou mot de passe incorrect".into(),
+        )
+        .into_response();
     }
 
     st.auth.clear_fails(ip);

@@ -29,6 +29,9 @@ pub struct SiteMeta {
     /// Minifier HTML/CSS/JS envoyés aux visiteurs.
     #[serde(default = "yes")]
     pub minify: bool,
+    /// Servir une version WebP optimisée des images PNG/JPEG.
+    #[serde(default = "yes")]
+    pub images: bool,
 }
 
 fn yes() -> bool {
@@ -48,11 +51,15 @@ pub fn valid_name(name: &str) -> bool {
     !b.is_empty()
         && b.len() <= 63
         && b[0].is_ascii_alphanumeric()
-        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-' || *c == b'_')
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-' || *c == b'_')
 }
 
 fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 fn valid_index(index: &str) -> Option<String> {
@@ -79,7 +86,15 @@ impl Sites {
             for e in rd.flatten() {
                 if let Some(n) = e.file_name().to_str() {
                     if valid_name(n) && e.path().is_dir() && !map.contains_key(n) {
-                        map.insert(n.into(), Arc::new(SiteMeta { index: "index.html".into(), created: now(), minify: true }));
+                        map.insert(
+                            n.into(),
+                            Arc::new(SiteMeta {
+                                index: "index.html".into(),
+                                created: now(),
+                                minify: true,
+                                images: true,
+                            }),
+                        );
                     }
                 }
             }
@@ -133,12 +148,14 @@ impl Sites {
 }
 
 fn site_json(name: &str, m: &SiteMeta) -> Value {
-    json!({ "name": name, "index": m.index, "created": m.created, "minify": m.minify })
+    json!({ "name": name, "index": m.index, "created": m.created, "minify": m.minify, "images": m.images })
 }
 
 pub async fn list(AxState(st): AxState<State>, _a: Admin) -> Json<Value> {
     let m = st.sites.map.read().unwrap();
-    Json(Value::Array(m.iter().map(|(k, v)| site_json(k, v)).collect()))
+    Json(Value::Array(
+        m.iter().map(|(k, v)| site_json(k, v)).collect(),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -162,7 +179,12 @@ pub async fn create(
         None | Some("") => "index.html".to_string(),
         Some(i) => valid_index(i).ok_or_else(|| ApiError::bad("Fichier par défaut invalide"))?,
     };
-    let meta = SiteMeta { index, created: now(), minify: true };
+    let meta = SiteMeta {
+        index,
+        created: now(),
+        minify: true,
+        images: true,
+    };
     {
         let mut m = st.sites.map.write().unwrap();
         if m.contains_key(&name) {
@@ -183,6 +205,7 @@ pub async fn create(
 pub struct UpdateBody {
     index: Option<String>,
     minify: Option<bool>,
+    images: Option<bool>,
 }
 
 pub async fn update(
@@ -193,16 +216,21 @@ pub async fn update(
 ) -> ApiResult<Json<Value>> {
     st.sites.require(&name)?;
     let index = match &b.index {
-        Some(i) => Some(valid_index(i).ok_or_else(|| ApiError::bad("Fichier par défaut invalide"))?),
+        Some(i) => {
+            Some(valid_index(i).ok_or_else(|| ApiError::bad("Fichier par défaut invalide"))?)
+        }
         None => None,
     };
     let meta = {
         let mut m = st.sites.map.write().unwrap();
-        let entry = m.get_mut(&name).ok_or_else(|| ApiError::not_found("Site introuvable"))?;
+        let entry = m
+            .get_mut(&name)
+            .ok_or_else(|| ApiError::not_found("Site introuvable"))?;
         let meta = SiteMeta {
             index: index.unwrap_or_else(|| entry.index.clone()),
             created: entry.created,
             minify: b.minify.unwrap_or(entry.minify),
+            images: b.images.unwrap_or(entry.images),
         };
         *entry = Arc::new(meta.clone());
         meta
@@ -239,12 +267,16 @@ pub async fn rename(
             return Err(ApiError::bad("Un site porte déjà ce nom"));
         }
         std::fs::rename(st.sites.dir(&name), st.sites.dir(&to))?;
-        let meta = m.remove(&name).ok_or_else(|| ApiError::not_found("Site introuvable"))?;
+        let meta = m
+            .remove(&name)
+            .ok_or_else(|| ApiError::not_found("Site introuvable"))?;
         m.insert(to.clone(), meta.clone());
         meta
     };
     st.minify.clear();
     st.stats.rename(&name, &to);
+    st.images.rename_site(&name, &to).await;
+    st.drafts.remove_site(&name);
     st.sites.persist().await?;
     tracing::info!("site renommé : {name} → {to}");
     Ok(Json(site_json(&to, &meta)))
@@ -270,6 +302,8 @@ pub async fn remove(
     }
     st.minify.clear();
     st.stats.remove(&name);
+    st.images.remove_site(&name).await;
+    st.drafts.remove_site(&name);
     tracing::info!("site supprimé : {name}");
     Ok(Json(json!({ "ok": true })))
 }

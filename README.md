@@ -9,10 +9,14 @@ Serveur Rust (axum/tokio), un seul binaire, qui :
 - permet de choisir le fichier affiché par défaut à `/nom/` (ex. `index.html`) ;
 - permet de renommer un site (son adresse devient `/nouveau-nom/`) ;
 - intègre un éditeur : cliquer sur un fichier texte (HTML, CSS, JS, JSON, SVG, MD…) l'ouvre
-  pour le modifier directement (Ctrl+S pour enregistrer, Échap pour fermer) ;
+  pour le modifier directement, avec coloration syntaxique et **aperçu en direct** à côté du
+  code (Ctrl+S pour enregistrer, Échap pour fermer) ;
+- permet de télécharger un site entier ou un dossier en `.zip` (sauvegarde) ;
+- sert automatiquement les images PNG/JPEG en **WebP** aux navigateurs compatibles ;
 - envoie aux visiteurs le HTML, CSS et JS **minifiés** (option par site, activée par défaut) ;
-- affiche pour chaque site les **statistiques de visites** (visiteurs, pages vues, pages les
-  plus vues) sur 7 jours, 30 jours, 90 jours ou 1 an ;
+- affiche pour chaque site les **statistiques de visites** sur 24 h (heure par heure), 7 jours,
+  30 jours, 90 jours ou 1 an : visiteurs, pages vues, pages les plus vues, sources, pays,
+  appareils, navigateurs et systèmes ;
 - suit automatiquement le thème clair/sombre de l'appareil, avec un bouton pour forcer
   Clair ou Sombre.
 
@@ -126,6 +130,21 @@ erreur de syntaxe sont servis tels quels. Les noms de variables globales ne sont
 pour que les scripts qui partagent des variables entre fichiers continuent de fonctionner.
 Si un site pose problème, décochez « Minifier le code » dans son en-tête.
 
+## Optimisation des images
+
+Pour chaque PNG/JPEG, une version WebP (qualité 82) est générée en arrière-plan à l'import
+(ou à la première visite) et rangée dans `data/cache/images/`. Les navigateurs qui annoncent
+`image/webp` la reçoivent à la place de l'original, sous la même adresse : rien à changer dans
+le HTML/CSS. Vos fichiers ne sont jamais modifiés. La version WebP n'est utilisée que si elle
+est au moins 10 % plus légère. Désactivable par site (« Optimiser les images »).
+
+## Aperçu en direct
+
+Pendant la frappe, le contenu non enregistré est envoyé au serveur comme brouillon (en mémoire)
+et l'aperçu (`/_admin/preview/...`, réservé à l'admin connecté) est rechargé en gardant la
+position de défilement. Modifier un CSS ou un JS met à jour l'aperçu de la page d'accueil du
+site. Les visiteurs ne voient jamais les brouillons ; enregistrer ou fermer les supprime.
+
 ## Statistiques
 
 - Aucun cookie et aucune adresse IP stockée : un visiteur unique est une empreinte SHA-256 de
@@ -133,6 +152,9 @@ Si un site pose problème, décochez « Minifier le code » dans son en-tête.
   peut être suivi d'un jour à l'autre ; pas besoin de bannière de consentement.
 - Seules les pages HTML comptent (pas les images, CSS, JS) ; robots, préchargements, erreurs
   404 et vos propres visites quand vous êtes connecté sont exclus.
+- Sources (sites d'où viennent les visiteurs), appareil, navigateur, système et pays sont
+  comptés une fois par visiteur et par jour. Le pays est déduit de la langue du navigateur
+  (`fr-FR` → France) : aucune base de géolocalisation par IP n'est utilisée.
 - Les jours sont découpés selon le fuseau `TZ` (par défaut `Europe/Paris` dans Docker).
 - Données dans `data/stats.json`, conservées 3 ans, sauvegardées chaque minute et à l'arrêt.
 

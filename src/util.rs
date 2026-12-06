@@ -18,8 +18,12 @@ const LOGIN_HTML: &str = include_str!("../assets/login.html");
 const ADMIN_HTML: &str = include_str!("../assets/admin.html");
 const APP_JS: &str = include_str!("../assets/app.js");
 const APP_CSS: &str = include_str!("../assets/app.css");
+const FONT_DM_SANS: &[u8] = include_bytes!("../assets/fonts/dm-sans.woff2");
+const FONT_DM_MONO_400: &[u8] = include_bytes!("../assets/fonts/dm-mono-400.woff2");
+const FONT_DM_MONO_500: &[u8] = include_bytes!("../assets/fonts/dm-mono-500.woff2");
+const FONT_SPACE_GROTESK: &[u8] = include_bytes!("../assets/fonts/space-grotesk.woff2");
 
-const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; \
 connect-src 'self'; frame-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 /// Erreur d'API renvoyée au client sous forme JSON `{ "error": "..." }`.
@@ -172,6 +176,24 @@ pub async fn asset_js() -> Response {
 
 pub async fn asset_css() -> Response {
     static_asset("text/css; charset=utf-8", APP_CSS)
+}
+
+/// Polices du portfolio (licence SIL OFL 1.1), servies par l'application : aucun service tiers.
+pub async fn asset_font(axum::extract::Path(file): axum::extract::Path<String>) -> Response {
+    let body: &'static [u8] = match file.as_str() {
+        "dm-sans.woff2" => FONT_DM_SANS,
+        "dm-mono-400.woff2" => FONT_DM_MONO_400,
+        "dm-mono-500.woff2" => FONT_DM_MONO_500,
+        "space-grotesk.woff2" => FONT_SPACE_GROTESK,
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let mut res = ([(header::CONTENT_TYPE, "font/woff2")], body).into_response();
+    set_admin_headers(res.headers_mut());
+    res.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=31536000, immutable"),
+    );
+    res
 }
 
 #[cfg(test)]

@@ -170,6 +170,7 @@ async fn run(data_dir: PathBuf) {
         .route("/logout", post(auth::logout))
         .route("/app.js", get(util::asset_js))
         .route("/app.css", get(util::asset_css))
+        .route("/fonts/{file}", get(util::asset_font))
         .route("/preview/{name}/", get(preview::preview_root))
         .route("/preview/{name}/{*path}", get(preview::preview))
         .nest("/api", api);

@@ -1,28 +1,37 @@
+/* Thème au style du portfolio d'Arthur Puechberty : papier, encre, bleu cobalt, corail. */
+@font-face { font-family: "DM Sans"; font-style: normal; font-weight: 400 700; font-display: swap; src: url(/_admin/fonts/dm-sans.woff2) format("woff2"); }
+@font-face { font-family: "DM Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url(/_admin/fonts/dm-mono-400.woff2) format("woff2"); }
+@font-face { font-family: "DM Mono"; font-style: normal; font-weight: 500; font-display: swap; src: url(/_admin/fonts/dm-mono-500.woff2) format("woff2"); }
+@font-face { font-family: "Space Grotesk"; font-style: normal; font-weight: 500 700; font-display: swap; src: url(/_admin/fonts/space-grotesk.woff2) format("woff2"); }
 :root {
-  --bg: #f6f7f9; --panel: #fff; --text: #1c1f24; --muted: #6b7280; --line: #e5e7eb;
-  --hover: #f1f3f6; --accent: #4f46e5; --accent-h: #4338ca; --accent-soft: #eef2ff;
-  --danger: #dc2626; --ok: #059669; --radius: 10px;
-  --shadow: 0 1px 2px rgba(0,0,0,.04), 0 4px 16px rgba(0,0,0,.06);
+  --sans: "DM Sans", Arial, sans-serif;
+  --mono: "DM Mono", ui-monospace, Menlo, Consolas, monospace;
+  --display: "Space Grotesk", "Arial Narrow", Arial, sans-serif;
+  --bg: #f9f6ee; --panel: #fffdf7; --text: #1e252b; --muted: #5d6670; --line: #ddd6c6;
+  --hover: #f1ecdf; --accent: #2447d8; --accent-h: #1b39b8; --accent-soft: #dfe7f7;
+  --coral: #f28f70; --mint: #dcebe2; --yellow: #e7ec7b;
+  --danger: #c2412d; --ok: #2f8f5b; --radius: 2px;
+  --shadow: 0 9px 18px #0000000f, 0 28px 55px #00000014;
   color-scheme: light dark;
 }
 :root[data-theme=dark] {
-    --bg: #0f1115; --panel: #171a21; --text: #e6e8eb; --muted: #8b93a1; --line: #262b35;
-    --hover: #1e222b; --accent: #818cf8; --accent-h: #a5b4fc; --accent-soft: #23264a;
-    --danger: #f87171; --ok: #34d399; --shadow: 0 4px 20px rgba(0,0,0,.4);
+  --bg: #151a1f; --panel: #1e252b; --text: #f9f6ee; --muted: #a2abb3; --line: #333d46;
+  --hover: #26303a; --accent: #8ea4ff; --accent-h: #b0c0ff; --accent-soft: #24305e;
+  --danger: #ff8f78; --ok: #7fd3a5; --shadow: 0 10px 30px #0006;
   color-scheme: dark;
 }
 :root[data-theme=light] { color-scheme: light; }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme=light]) {
-    --bg: #0f1115; --panel: #171a21; --text: #e6e8eb; --muted: #8b93a1; --line: #262b35;
-    --hover: #1e222b; --accent: #818cf8; --accent-h: #a5b4fc; --accent-soft: #23264a;
-    --danger: #f87171; --ok: #34d399; --shadow: 0 4px 20px rgba(0,0,0,.4);
+    --bg: #151a1f; --panel: #1e252b; --text: #f9f6ee; --muted: #a2abb3; --line: #333d46;
+    --hover: #26303a; --accent: #8ea4ff; --accent-h: #b0c0ff; --accent-soft: #24305e;
+    --danger: #ff8f78; --ok: #7fd3a5; --shadow: 0 10px 30px #0006;
   }
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
 body {
-  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font: 14px/1.5 var(--sans);
   background: var(--bg); color: var(--text); -webkit-font-smoothing: antialiased;
 }
 a { color: var(--accent); text-decoration: none; }
@@ -193,7 +202,7 @@ dialog p { margin: 0 0 12px; }
 .editor-body { flex: 1; display: flex; min-height: 0; background: var(--bg); }
 .ed-pane { flex: 1; display: flex; min-width: 0; }
 .ed-lines, .ed-hl, .editor textarea {
-  font: 13px/1.6 ui-monospace, "JetBrains Mono", "Cascadia Code", Menlo, Consolas, monospace;
+  font: 13px/1.6 var(--mono);
   margin: 0; padding: 14px 14px; tab-size: 2; letter-spacing: 0;
 }
 .ed-lines {
@@ -446,3 +455,109 @@ dialog p { margin: 0 0 12px; }
 .files .acts .acts-more { opacity: 1; }
 .login-page { padding: max(20px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(20px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left)); }
 @media (max-width: 760px) { .crumbs.at-root { display: none; } }
+
+/* ================= Habillage portfolio ================= */
+::selection { background: var(--coral); color: #1e252b; }
+:focus-visible { outline: 3px solid var(--coral) !important; outline-offset: 2px; }
+h1, h2, h3 { font-family: var(--display); font-weight: 700; letter-spacing: -.04em; }
+.brand { display: block; font-family: var(--display); font-weight: 700; font-size: 22px; letter-spacing: -.06em; }
+.logo { color: var(--accent); font-size: .8em; }
+.brand b { color: var(--accent); }
+
+/* Boutons : carrés, libellés en DM Mono capitales */
+.btn { border-radius: 0; border: 1.5px solid var(--text); background: transparent; font: 500 11.5px var(--mono); text-transform: uppercase; letter-spacing: .1em; }
+.btn:hover { background: var(--text); color: var(--bg); }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.btn.primary:hover { background: var(--accent-h); border-color: var(--accent-h); color: #fff; }
+.btn.ghost { border-color: transparent; }
+.btn.ghost:hover { background: var(--hover); color: var(--text); }
+.btn.danger { color: var(--danger); }
+.btn.danger:hover { background: var(--danger); color: #fff; }
+.btn.primary.danger-bg { color: #fff; }
+.btn.toggle.active { background: var(--accent-soft); color: var(--accent); }
+.btn.icon { font-family: var(--sans); text-transform: none; letter-spacing: 0; }
+input:not([type=checkbox]) { border-radius: 0; background: var(--panel); }
+input[type=checkbox] { accent-color: var(--accent); }
+label { font: 500 11px var(--mono); text-transform: uppercase; letter-spacing: .14em; }
+label input:not([type=checkbox]) { font: 15px var(--sans); text-transform: none; letter-spacing: 0; }
+.check { font: 500 11px var(--mono); text-transform: uppercase; letter-spacing: .08em; }
+
+/* Connexion : une « feuille » avec le bandeau bleu du portfolio */
+.login-card { position: relative; border-radius: 0; border: 0; box-shadow: var(--shadow); padding: 40px 34px 34px; }
+.login-card::before { content: ""; position: absolute; top: 0; right: 0; width: 34%; height: 7px; background: var(--accent); }
+.login-card .brand { border-bottom: 1px solid currentColor; padding-bottom: 14px; font-size: 34px; line-height: .95; }
+.login-kicker { display: block; font: 500 11px var(--mono); text-transform: uppercase; letter-spacing: .18em; color: var(--accent); margin-bottom: 10px; }
+
+/* Mise en page : barre latérale « papier », filet bleu en haut */
+body { border-top: 5px solid var(--accent); }
+.layout { height: calc(100dvh - 5px); }
+.sidebar { background: var(--bg); border-right: 1px solid var(--line); }
+.sidebar .brand { border-bottom: 1px solid currentColor; padding-bottom: 12px; }
+.site-list a { border-radius: 0; border-left: 3px solid transparent; font-size: 14px; }
+.site-list a.active { background: var(--accent-soft); color: var(--accent); border-left-color: var(--accent); }
+.sidebar-foot { font: 500 11px var(--mono); letter-spacing: .06em; border-top-color: currentColor; }
+.main { background: var(--bg); }
+.site-head { border-bottom: 1px solid currentColor; padding-bottom: 14px; }
+.site-head h1 { font-size: clamp(28px, 4vw, 44px); line-height: .95; letter-spacing: -.07em; }
+.site-link { font: 500 12px var(--mono); letter-spacing: .04em; }
+.empty h2 { font-size: 34px; letter-spacing: -.06em; }
+.empty-icon { color: var(--accent); }
+
+/* Onglets et fil d'Ariane */
+.tab { font: 500 11.5px var(--mono); text-transform: uppercase; letter-spacing: .14em; }
+.tabs { border-bottom-color: var(--line); }
+.crumbs a { border-radius: 0; }
+.crumbs a:last-child { font-family: var(--display); font-weight: 700; letter-spacing: -.03em; }
+
+/* Fichiers, cartes et panneaux : angles droits, filet bleu */
+.drop, .card, .panel, .progress, .toast, dialog, .menu { border-radius: 0; }
+.drop { background: var(--panel); }
+.files th { font: 500 10.5px var(--mono); letter-spacing: .14em; color: var(--muted); border-bottom-color: currentColor; }
+.files .num { font-family: var(--mono); font-size: 12px; }
+.files .badge { border-radius: 0; font: 500 10px var(--mono); text-transform: uppercase; letter-spacing: .08em; background: var(--yellow); color: #1e252b; }
+.card { position: relative; background: var(--panel); }
+.card::before { content: ""; position: absolute; top: 0; left: 0; width: 34%; height: 4px; background: var(--accent); }
+.card:nth-child(2)::before { background: var(--coral); }
+.card:nth-child(3)::before { background: var(--ok); }
+.card-label { font: 500 10.5px var(--mono); letter-spacing: .16em; }
+.card-value { font-family: var(--display); font-weight: 700; letter-spacing: -.05em; font-size: 34px; }
+.panel-title { font-size: 18px; }
+.legend { font: 500 11px var(--mono); }
+.dot { border-radius: 0; }
+.hbar { border-radius: 0; }
+.chart .b-vis { fill: var(--accent); }
+.chart .b-views { fill: color-mix(in srgb, var(--coral) 55%, transparent); }
+.dot.views { background: color-mix(in srgb, var(--coral) 55%, transparent); }
+.chart-tip { border-radius: 0; font-family: var(--mono); }
+.seg { border-radius: 0; border-color: var(--text); }
+.seg button { font: 500 11px var(--mono); text-transform: uppercase; letter-spacing: .08em; }
+.seg button + button { border-left-color: var(--text); }
+.seg button.active { background: var(--text); color: var(--bg); }
+.toast { border-left-width: 5px; }
+dialog { position: relative; border: 0; box-shadow: var(--shadow); }
+dialog::before { content: ""; position: absolute; top: 0; right: 0; width: 34%; height: 6px; background: var(--accent); }
+dialog::backdrop { background: #0b0f14a6; backdrop-filter: blur(3px); }
+dialog h3 { font-size: 26px; }
+.menu button { border-radius: 0; }
+.progress-bar, .progress-bar div { border-radius: 0; }
+.drop-overlay { border-radius: 0; font-family: var(--display); font-size: 22px; letter-spacing: -.04em; }
+
+/* Mode sombre : texte encre sur le bleu clair des boutons principaux */
+:root[data-theme=dark] .btn.primary, :root[data-theme=dark] .btn.primary:hover { color: #151a1f; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) .btn.primary, :root:not([data-theme=light]) .btn.primary:hover { color: #151a1f; } }
+
+/* Éditeur */
+.editor-head { border-bottom-color: currentColor; }
+.editor-title strong { font-family: var(--mono); font-weight: 500; }
+.t-com { color: #7b8580; } .t-str { color: #2f8f5b; } .t-num { color: #c2412d; } .t-kw { color: #2447d8; }
+.t-fn { color: #1b6ca8; } .t-tag { color: #b3402a; } .t-attr { color: #8a6a00; } .t-prop { color: #2447d8; }
+
+@media (max-width: 760px) {
+  body { border-top: 0; }
+  .layout { height: auto; }
+  .mobilebar { border-top: 5px solid var(--accent); border-bottom-color: currentColor; background: var(--bg); }
+  .mb-title { font-family: var(--display); font-weight: 700; letter-spacing: -.04em; font-size: 19px; }
+  .sidebar { background: var(--bg); }
+  .site-head h1 { font-size: 30px; }
+  .card-value { font-size: 26px; }
+}

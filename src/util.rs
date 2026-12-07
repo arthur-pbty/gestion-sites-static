@@ -201,6 +201,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn theme_clair_et_barre_du_portfolio() {
+        assert!(!APP_CSS.contains("prefers-color-scheme"), "thème sombre automatique encore présent");
+        assert!(!APP_CSS.contains("data-theme=dark"), "thème sombre encore présent");
+        assert!(!ADMIN_HTML.contains("btn-theme"), "bouton de thème encore présent");
+        for page in [LOGIN_HTML, ADMIN_HTML] {
+            assert!(page.contains("Puechberty."), "logo du portfolio absent");
+            assert!(page.contains(r#"href="https://arthurp.fr""#), "lien vers arthurp.fr absent");
+        }
+    }
+
+    #[test]
     fn rejects_traversal() {
         assert!(safe_rel("../etc/passwd").is_none());
         assert!(safe_rel("a/../../b").is_none());

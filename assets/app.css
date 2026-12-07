@@ -12,21 +12,8 @@
   --coral: #f28f70; --mint: #dcebe2; --yellow: #e7ec7b;
   --danger: #c2412d; --ok: #2f8f5b; --radius: 2px;
   --shadow: 0 9px 18px #0000000f, 0 28px 55px #00000014;
-  color-scheme: light dark;
-}
-:root[data-theme=dark] {
-  --bg: #151a1f; --panel: #1e252b; --text: #f9f6ee; --muted: #a2abb3; --line: #333d46;
-  --hover: #26303a; --accent: #8ea4ff; --accent-h: #b0c0ff; --accent-soft: #24305e;
-  --danger: #ff8f78; --ok: #7fd3a5; --shadow: 0 10px 30px #0006;
-  color-scheme: dark;
-}
-:root[data-theme=light] { color-scheme: light; }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme=light]) {
-    --bg: #151a1f; --panel: #1e252b; --text: #f9f6ee; --muted: #a2abb3; --line: #333d46;
-    --hover: #26303a; --accent: #8ea4ff; --accent-h: #b0c0ff; --accent-soft: #24305e;
-    --danger: #ff8f78; --ok: #7fd3a5; --shadow: 0 10px 30px #0006;
-  }
+  --canvas: #e5e5e1;
+  color-scheme: light;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
@@ -240,24 +227,6 @@ dialog p { margin: 0 0 12px; }
 .t-attr { color: #b45309; }
 .t-prop { color: #0369a1; }
 .t-punct { color: var(--muted); }
-:root[data-theme=dark] .t-com { color: #7d8590; }
-:root[data-theme=dark] .t-str { color: #7ee2a8; }
-:root[data-theme=dark] .t-num { color: #f9a66c; }
-:root[data-theme=dark] .t-kw { color: #c4a7ff; }
-:root[data-theme=dark] .t-fn { color: #82b1ff; }
-:root[data-theme=dark] .t-tag { color: #ff8cc6; }
-:root[data-theme=dark] .t-attr { color: #ffcf70; }
-:root[data-theme=dark] .t-prop { color: #7dd3fc; }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme=light]) .t-com { color: #7d8590; }
-  :root:not([data-theme=light]) .t-str { color: #7ee2a8; }
-  :root:not([data-theme=light]) .t-num { color: #f9a66c; }
-  :root:not([data-theme=light]) .t-kw { color: #c4a7ff; }
-  :root:not([data-theme=light]) .t-fn { color: #82b1ff; }
-  :root:not([data-theme=light]) .t-tag { color: #ff8cc6; }
-  :root:not([data-theme=light]) .t-attr { color: #ffcf70; }
-  :root:not([data-theme=light]) .t-prop { color: #7dd3fc; }
-}
 #ed-status.dirty { color: var(--accent); }
 
 /* Pied de barre latérale */
@@ -543,8 +512,6 @@ dialog h3 { font-size: 26px; }
 .drop-overlay { border-radius: 0; font-family: var(--display); font-size: 22px; letter-spacing: -.04em; }
 
 /* Mode sombre : texte encre sur le bleu clair des boutons principaux */
-:root[data-theme=dark] .btn.primary, :root[data-theme=dark] .btn.primary:hover { color: #151a1f; }
-@media (prefers-color-scheme: dark) { :root:not([data-theme=light]) .btn.primary, :root:not([data-theme=light]) .btn.primary:hover { color: #151a1f; } }
 
 /* Éditeur */
 .editor-head { border-bottom-color: currentColor; }
@@ -561,3 +528,15 @@ dialog h3 { font-size: 26px; }
   .site-head h1 { font-size: 30px; }
   .card-value { font-size: 26px; }
 }
+
+/* Barre du portfolio (logo, outil, retour à arthurp.fr) */
+.login-page { background: var(--canvas); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; }
+.barre-portfolio { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; width: min(100%, 420px); font: 500 11px var(--mono); text-transform: uppercase; letter-spacing: .14em; }
+.barre-portfolio .logo { font: 700 17px var(--display); letter-spacing: -.04em; text-transform: uppercase; color: var(--text); }
+.barre-portfolio .logo b, .sidebar .logo b { color: var(--accent); }
+.barre-portfolio .outil { color: var(--muted); }
+.barre-portfolio .retour { margin-left: auto; }
+.sidebar .logo { display: block; font: 700 15px var(--display); letter-spacing: -.04em; text-transform: uppercase; color: var(--text); padding: 0 6px; }
+.sidebar .logo:hover { text-decoration: none; }
+.sidebar .retour { white-space: nowrap; font: 500 11px var(--mono); text-transform: uppercase; letter-spacing: .14em; }
+.sidebar-foot .foot-actions { flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; margin-left: 0; width: 100%; }

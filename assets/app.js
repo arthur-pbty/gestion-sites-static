@@ -1,13 +1,4 @@
 "use strict";
-/* ---------- Thème : automatique (selon l'appareil), clair ou sombre ---------- */
-// Appliqué immédiatement (script non différé) pour éviter un flash de la mauvaise couleur.
-const THEMES = { auto: "◐ Auto", light: "☀ Clair", dark: "☾ Sombre" };
-function applyTheme(t) {
-  if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
-  else delete document.documentElement.dataset.theme;
-}
-applyTheme(localStorage.getItem("theme"));
-
 function main() {
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => {
@@ -1063,16 +1054,6 @@ async function init() {
   };
   let rt;
   window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => tab === "stats" && loadStats(), 200); });
-  const themeBtn = $("btn-theme");
-  const showTheme = () => { themeBtn.textContent = THEMES[localStorage.getItem("theme") || "auto"] || THEMES.auto; };
-  themeBtn.onclick = () => {
-    const order = ["auto", "light", "dark"];
-    const next = order[(order.indexOf(localStorage.getItem("theme") || "auto") + 1) % 3];
-    if (next === "auto") localStorage.removeItem("theme"); else localStorage.setItem("theme", next);
-    applyTheme(next);
-    showTheme();
-  };
-  showTheme();
   $("btn-up-files").onclick = () => $("in-files").click();
   $("btn-up-dir").onclick = () => $("in-dir").click();
   $("in-files").onchange = (e) => { upload([...e.target.files].map((f) => ({ file: f, rel: f.name }))); e.target.value = ""; };

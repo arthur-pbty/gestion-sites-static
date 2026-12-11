@@ -540,3 +540,17 @@ dialog h3 { font-size: 26px; }
 .sidebar .logo:hover { text-decoration: none; }
 .sidebar .retour { white-space: nowrap; font: 500 11px var(--mono); text-transform: uppercase; letter-spacing: .14em; }
 .sidebar-foot .foot-actions { flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; margin-left: 0; width: 100%; }
+
+/* Pages légales et liens du pied (connexion) */
+.liens-legaux { width: min(100%, 420px); font: 500 11px var(--mono); text-transform: uppercase; letter-spacing: .14em; color: var(--muted); text-align: center; }
+.liens-legaux a { color: var(--muted); }
+.liens-legaux a:hover { color: var(--accent); }
+.legal-page { height: auto; min-height: 100%; padding-top: 40px; padding-bottom: 40px; }
+.legal-page .barre-portfolio, .legal-page .liens-legaux { width: min(100%, 760px); }
+.legal-card { position: relative; width: min(100%, 760px); background: var(--bg); box-shadow: var(--shadow); padding: 40px 34px 34px; line-height: 1.6; }
+.legal-card::before { content: ""; position: absolute; top: 0; right: 0; width: 34%; height: 7px; background: var(--accent); }
+.legal-card h1 { font: 700 clamp(32px, 6vw, 48px)/.95 var(--display); letter-spacing: -.06em; text-transform: uppercase; border-bottom: 1px solid currentColor; padding-bottom: 14px; margin: 12px 0 8px; }
+.legal-card h1 b { color: var(--accent); }
+.legal-card h2 { font: 700 19px var(--display); letter-spacing: -.02em; margin: 26px 0 6px; }
+.legal-card p, .legal-card ul { margin: 0 0 10px; }
+.legal-card li { margin: 6px 0; }

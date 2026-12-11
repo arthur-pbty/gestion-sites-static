@@ -178,6 +178,8 @@ async fn run(data_dir: PathBuf) {
     let app = Router::new()
         .route("/", get(util::home))
         .route("/_admin", get(util::redirect_home))
+        .route("/mentions-legales", get(util::mentions_legales))
+        .route("/confidentialite", get(util::confidentialite))
         .nest("/_admin", admin)
         .fallback(serve::serve_site)
         .layer(

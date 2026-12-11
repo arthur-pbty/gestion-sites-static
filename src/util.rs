@@ -16,6 +16,8 @@ use crate::auth::MaybeSession;
 
 const LOGIN_HTML: &str = include_str!("../assets/login.html");
 const ADMIN_HTML: &str = include_str!("../assets/admin.html");
+const MENTIONS_HTML: &str = include_str!("../assets/mentions-legales.html");
+const CONFIDENTIALITE_HTML: &str = include_str!("../assets/confidentialite.html");
 const APP_JS: &str = include_str!("../assets/app.js");
 const APP_CSS: &str = include_str!("../assets/app.css");
 const FONT_DM_SANS: &[u8] = include_bytes!("../assets/fonts/dm-sans.woff2");
@@ -157,6 +159,15 @@ pub async fn home(MaybeSession(s): MaybeSession) -> Response {
     }
 }
 
+/// Pages légales, communes à l'outil et aux sites qu'il sert.
+pub async fn mentions_legales() -> Response {
+    html_page(MENTIONS_HTML)
+}
+
+pub async fn confidentialite() -> Response {
+    html_page(CONFIDENTIALITE_HTML)
+}
+
 pub async fn redirect_home() -> Redirect {
     Redirect::to("/")
 }
@@ -198,6 +209,15 @@ pub async fn asset_font(axum::extract::Path(file): axum::extract::Path<String>) 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pages_legales_et_liens() {
+        for page in [super::LOGIN_HTML, super::MENTIONS_HTML, super::CONFIDENTIALITE_HTML] {
+            assert!(page.contains(r#"href="/mentions-legales""#) && page.contains(r#"href="/confidentialite""#));
+        }
+        assert!(super::MENTIONS_HTML.contains("<h1>Mentions légales"));
+        assert!(super::CONFIDENTIALITE_HTML.contains("<h1>Confidentialité"));
+    }
+
     use super::*;
 
     #[test]

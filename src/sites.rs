@@ -46,9 +46,13 @@ pub struct Sites {
     root: PathBuf,
 }
 
+/// Noms réservés : `en` est la version anglaise de la connexion et des pages légales (/en/…).
+pub const RESERVED: [&str; 1] = ["en"];
+
 pub fn valid_name(name: &str) -> bool {
     let b = name.as_bytes();
-    !b.is_empty()
+    !RESERVED.contains(&name)
+        && !b.is_empty()
         && b.len() <= 63
         && b[0].is_ascii_alphanumeric()
         && b.iter()

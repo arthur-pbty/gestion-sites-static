@@ -15,6 +15,14 @@ const el = (tag, props = {}, ...kids) => {
 /* ---------- Connexion ---------- */
 if (document.body.dataset.page === "login") {
   const form = $("login-form"), err = $("login-error");
+  // Page de connexion anglaise (/en/) : messages du serveur traduits.
+  const en = document.documentElement.lang === "en";
+  const tr = (m) => {
+    if (!en) return m;
+    if (m === "Identifiants invalides") return "Invalid username or password";
+    const t = /^Trop de tentatives\. Réessayez dans (\d+) min\.$/.exec(m);
+    return t ? `Too many attempts. Try again in ${t[1]} min.` : m;
+  };
   form.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     err.hidden = true;
@@ -29,12 +37,12 @@ if (document.body.dataset.page === "login") {
       });
       if (r.ok) { location.replace("/"); return; }
       const j = await r.json().catch(() => ({}));
-      err.textContent = j.error || "Connexion impossible";
+      err.textContent = (j.error && tr(j.error)) || (en ? "Sign-in failed" : "Connexion impossible");
       err.hidden = false;
       form.password.value = "";
       form.password.focus();
     } catch {
-      err.textContent = "Serveur injoignable";
+      err.textContent = en ? "Server unreachable" : "Serveur injoignable";
       err.hidden = false;
     } finally {
       btn.disabled = false;

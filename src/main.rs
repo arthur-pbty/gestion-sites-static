@@ -169,6 +169,7 @@ async fn run(data_dir: PathBuf) {
         .route("/login", post(auth::login))
         .route("/logout", post(auth::logout))
         .route("/app.js", get(util::asset_js))
+        .route("/lang.js", get(util::asset_lang_js))
         .route("/app.css", get(util::asset_css))
         .route("/fonts/{file}", get(util::asset_font))
         .route("/preview/{name}/", get(preview::preview_root))
@@ -180,6 +181,10 @@ async fn run(data_dir: PathBuf) {
         .route("/_admin", get(util::redirect_home))
         .route("/mentions-legales", get(util::mentions_legales))
         .route("/confidentialite", get(util::confidentialite))
+        .route("/en", get(util::redirect_en))
+        .route("/en/", get(util::home_en))
+        .route("/en/legal-notice", get(util::legal_notice))
+        .route("/en/privacy", get(util::privacy))
         .nest("/_admin", admin)
         .fallback(serve::serve_site)
         .layer(

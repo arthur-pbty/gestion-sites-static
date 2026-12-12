@@ -17,8 +17,9 @@ Serveur Rust (axum/tokio), un seul binaire, qui :
 - affiche pour chaque site les **statistiques de visites** sur 24 h (heure par heure), 7 jours,
   30 jours, 90 jours ou 1 an : visiteurs, pages vues, pages les plus vues, sources, pays,
   appareils, navigateurs et systèmes ;
-- suit automatiquement le thème clair/sombre de l'appareil, avec un bouton pour forcer
-  Clair ou Sombre.
+- reprend le style du portfolio (thème clair, polices DM Sans, DM Mono et Space Grotesk servies
+  par l'application) ;
+- propose la page de connexion et les pages légales en français et en anglais (voir « Langues »).
 
 ## Démarrage
 
@@ -169,3 +170,12 @@ site. Les visiteurs ne voient jamais les brouillons ; enregistrer ou fermer les 
 - Un fichier `404.html` à la racine d'un site est utilisé comme page d'erreur.
 - Un zip dont tout le contenu est dans un unique dossier (`monsite/index.html`, …) est
   décompressé sans ce dossier englobant.
+
+## Langues
+
+La page de connexion et les pages légales existent en français (`/`, `/mentions-legales`,
+`/confidentialite`) et en anglais (`/en/`, `/en/legal-notice`, `/en/privacy`). Chaque page indique
+ses deux versions (`hreflang`), envoie l'en-tête `Content-Language` et propose un bouton FR/EN ;
+un bandeau suggère l'autre langue selon le navigateur, sans redirection, et sa fermeture est gardée
+dans le stockage local (`lang-hint-dismissed`). L'interface d'administration, réservée à l'éditeur,
+reste en français. Le nom de site `en` est donc réservé.

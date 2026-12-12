@@ -18,6 +18,10 @@ const LOGIN_HTML: &str = include_str!("../assets/login.html");
 const ADMIN_HTML: &str = include_str!("../assets/admin.html");
 const MENTIONS_HTML: &str = include_str!("../assets/mentions-legales.html");
 const CONFIDENTIALITE_HTML: &str = include_str!("../assets/confidentialite.html");
+const LOGIN_EN_HTML: &str = include_str!("../assets/en/login.html");
+const LEGAL_NOTICE_HTML: &str = include_str!("../assets/en/legal-notice.html");
+const PRIVACY_HTML: &str = include_str!("../assets/en/privacy.html");
+const LANG_JS: &str = include_str!("../assets/lang.js");
 const APP_JS: &str = include_str!("../assets/app.js");
 const APP_CSS: &str = include_str!("../assets/app.css");
 const FONT_DM_SANS: &[u8] = include_bytes!("../assets/fonts/dm-sans.woff2");
@@ -145,7 +149,8 @@ pub async fn admin_headers(req: Request, next: Next) -> Response {
 }
 
 fn html_page(body: &'static str) -> Response {
-    let mut res = ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], body).into_response();
+    let lang = if body.starts_with("<!doctype html>\n<html lang=\"en\">") { "en" } else { "fr" };
+    let mut res = ([(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CONTENT_LANGUAGE, lang)], body).into_response();
     set_admin_headers(res.headers_mut());
     res
 }
@@ -166,6 +171,32 @@ pub async fn mentions_legales() -> Response {
 
 pub async fn confidentialite() -> Response {
     html_page(CONFIDENTIALITE_HTML)
+}
+
+/// Version anglaise : connexion sous /en/ (l'administration, réservée à l'éditeur, reste en français)
+/// et pages légales sous /en/legal-notice et /en/privacy.
+pub async fn home_en(MaybeSession(s): MaybeSession) -> Response {
+    if s.is_some() {
+        Redirect::to("/").into_response()
+    } else {
+        html_page(LOGIN_EN_HTML)
+    }
+}
+
+pub async fn legal_notice() -> Response {
+    html_page(LEGAL_NOTICE_HTML)
+}
+
+pub async fn privacy() -> Response {
+    html_page(PRIVACY_HTML)
+}
+
+pub async fn redirect_en() -> Redirect {
+    Redirect::permanent("/en/")
+}
+
+pub async fn asset_lang_js() -> Response {
+    static_asset("text/javascript; charset=utf-8", LANG_JS)
 }
 
 pub async fn redirect_home() -> Redirect {
@@ -209,6 +240,21 @@ pub async fn asset_font(axum::extract::Path(file): axum::extract::Path<String>) 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn version_anglaise() {
+        for page in [super::LOGIN_EN_HTML, super::LEGAL_NOTICE_HTML, super::PRIVACY_HTML] {
+            assert!(page.starts_with("<!doctype html>\n<html lang=\"en\">"));
+            assert!(page.contains(r#"href="/en/legal-notice""#) && page.contains(r#"href="/en/privacy""#));
+            assert!(page.contains(r#"hreflang="x-default""#) && page.contains(r#"class="lang-switch""#));
+            assert!(page.contains("/_admin/lang.js") && page.contains("data-lang-hint=\"fr\""));
+        }
+        for page in [super::LOGIN_HTML, super::MENTIONS_HTML, super::CONFIDENTIALITE_HTML] {
+            assert!(page.contains(r#"hreflang="en""#) && page.contains("data-lang-hint=\"en\""));
+        }
+        assert!(super::LOGIN_EN_HTML.contains(r#"id="login-form""#) && super::LOGIN_EN_HTML.contains("Sign in"));
+        assert!(super::PRIVACY_HTML.contains("lang-hint-dismissed") && super::CONFIDENTIALITE_HTML.contains("lang-hint-dismissed"));
+    }
+
     #[test]
     fn pages_legales_et_liens() {
         for page in [super::LOGIN_HTML, super::MENTIONS_HTML, super::CONFIDENTIALITE_HTML] {

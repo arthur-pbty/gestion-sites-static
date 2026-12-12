@@ -536,6 +536,16 @@ dialog h3 { font-size: 26px; }
 .barre-portfolio .logo b, .sidebar .logo b { color: var(--accent); }
 .barre-portfolio .outil { color: var(--muted); }
 .barre-portfolio .retour { margin-left: auto; }
+/* Langues : bouton FR/EN dans la barre et bandeau de suggestion (affiché par lang.js) */
+.barre-portfolio .lang-switch { margin-left: auto; color: var(--text); text-decoration: none; }
+.barre-portfolio .lang-switch + .retour { margin-left: 0; }
+.barre-portfolio .lang-switch:hover { color: var(--accent); }
+.lang-hint { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 90; display: flex; align-items: center; gap: 14px; max-width: calc(100% - 24px); background: #1e252b; color: #f8f7f2; padding: 10px 10px 10px 18px; box-shadow: 0 14px 34px #15223340; font: 14px var(--sans); }
+.lang-hint[hidden] { display: none; }
+.lang-hint p { margin: 0; flex: 1; }
+.lang-hint a { color: #e7ec7b; font: 500 12px var(--mono); text-transform: uppercase; letter-spacing: .08em; white-space: nowrap; }
+.lang-hint button { background: none; border: 0; color: inherit; font-size: 22px; line-height: 1; padding: 2px 8px; cursor: pointer; }
+@media (max-width: 760px) { .lang-hint { bottom: 10px; width: calc(100% - 20px); font-size: 13px; gap: 10px; } }
 .sidebar .logo { display: block; font: 700 15px var(--display); letter-spacing: -.04em; text-transform: uppercase; color: var(--text); padding: 0 6px; }
 .sidebar .logo:hover { text-decoration: none; }
 .sidebar .retour { white-space: nowrap; font: 500 11px var(--mono); text-transform: uppercase; letter-spacing: .14em; }

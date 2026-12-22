@@ -1,11 +1,16 @@
+mod assets;
 mod auth;
+mod compress;
 mod files;
 mod images;
 mod minify;
+mod pages;
 mod preview;
 mod serve;
 mod sites;
 mod stats;
+#[cfg(test)]
+mod tests;
 mod util;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
@@ -81,58 +86,65 @@ fn main() {
         .block_on(run(data_dir));
 }
 
-async fn run(data_dir: PathBuf) {
-    let cfg = Config {
-        sites_dir: data_dir.join("sites"),
-        tmp_dir: data_dir.join("tmp"),
-        data_dir,
-        cookie_secure: env_bool("COOKIE_SECURE", true),
-        trust_proxy: env_bool("TRUST_PROXY", false),
-        site_isolation: env_bool("SITE_ISOLATION", false),
-        max_upload: env_or("MAX_UPLOAD_MB", "1024")
-            .parse::<usize>()
-            .unwrap_or(1024)
-            * 1024
-            * 1024,
-        max_unzip: env_or("MAX_UNZIP_MB", "4096")
-            .parse::<u64>()
-            .unwrap_or(4096)
-            * 1024
-            * 1024,
-    };
-    for d in [&cfg.data_dir, &cfg.sites_dir, &cfg.tmp_dir] {
-        std::fs::create_dir_all(d).expect("impossible de créer le dossier de données");
-    }
-    // Nettoie les fichiers temporaires d'un éventuel arrêt brutal.
-    if let Ok(rd) = std::fs::read_dir(&cfg.tmp_dir) {
-        for e in rd.flatten() {
-            let p = e.path();
-            let _ = if p.is_dir() {
-                std::fs::remove_dir_all(p)
-            } else {
-                std::fs::remove_file(p)
-            };
+impl Config {
+    fn new(data_dir: PathBuf) -> Self {
+        Self {
+            sites_dir: data_dir.join("sites"),
+            tmp_dir: data_dir.join("tmp"),
+            data_dir,
+            cookie_secure: true,
+            trust_proxy: false,
+            site_isolation: false,
+            max_upload: 1024 * 1024 * 1024,
+            max_unzip: 4096 * 1024 * 1024,
         }
     }
 
-    let auth = auth::Auth::load_or_init(&cfg.data_dir).expect("config admin");
-    let sites = sites::Sites::load(&cfg.data_dir, &cfg.sites_dir).expect("sites.json");
-    if !cfg.cookie_secure {
-        tracing::warn!(
-            "COOKIE_SECURE=0 : cookie de session envoyé aussi en HTTP (à n'utiliser qu'en local)"
-        );
+    fn from_env(data_dir: PathBuf) -> Self {
+        let d = Self::new(data_dir);
+        let mb = |key: &str| std::env::var(key).ok()?.parse::<u64>().ok();
+        Self {
+            cookie_secure: env_bool("COOKIE_SECURE", d.cookie_secure),
+            trust_proxy: env_bool("TRUST_PROXY", d.trust_proxy),
+            site_isolation: env_bool("SITE_ISOLATION", d.site_isolation),
+            max_upload: mb("MAX_UPLOAD_MB").map_or(d.max_upload, |m| m as usize * 1024 * 1024),
+            max_unzip: mb("MAX_UNZIP_MB").map_or(d.max_unzip, |m| m * 1024 * 1024),
+            ..d
+        }
     }
+}
 
-    let state: State = Arc::new(AppState {
-        stats: stats::Stats::load(&cfg.data_dir),
-        images: Arc::new(images::Images::new(&cfg.data_dir)),
-        drafts: preview::Drafts::default(),
-        cfg,
-        auth,
-        sites,
-        minify: minify::Cache::default(),
-    });
+impl AppState {
+    /// Prépare les dossiers et charge les données.
+    fn open(cfg: Config) -> Result<State, String> {
+        for d in [&cfg.data_dir, &cfg.sites_dir, &cfg.tmp_dir] {
+            std::fs::create_dir_all(d).map_err(|e| format!("{} : {e}", d.display()))?;
+        }
+        // Nettoie les fichiers temporaires d'un éventuel arrêt brutal.
+        if let Ok(rd) = std::fs::read_dir(&cfg.tmp_dir) {
+            for e in rd.flatten() {
+                let p = e.path();
+                let _ = if p.is_dir() {
+                    std::fs::remove_dir_all(p)
+                } else {
+                    std::fs::remove_file(p)
+                };
+            }
+        }
+        Ok(Arc::new(Self {
+            auth: auth::Auth::load_or_init(&cfg.data_dir)?,
+            sites: sites::Sites::load(&cfg.data_dir, &cfg.sites_dir)?,
+            stats: stats::Stats::load(&cfg.data_dir),
+            images: Arc::new(images::Images::new(&cfg.data_dir)),
+            drafts: preview::Drafts::default(),
+            minify: minify::Cache::default(),
+            cfg,
+        }))
+    }
+}
 
+/// Toutes les adresses du serveur.
+fn app(state: State) -> Router {
     let max_upload = state.cfg.max_upload;
     let api = Router::new()
         .route("/me", get(auth::me))
@@ -168,23 +180,20 @@ async fn run(data_dir: PathBuf) {
     let admin = Router::new()
         .route("/login", post(auth::login))
         .route("/logout", post(auth::logout))
-        .route("/app.js", get(util::asset_js))
-        .route("/lang.js", get(util::asset_lang_js))
-        .route("/app.css", get(util::asset_css))
-        .route("/fonts/{file}", get(util::asset_font))
+        .route("/assets/{file}", get(assets::serve))
         .route("/preview/{name}/", get(preview::preview_root))
         .route("/preview/{name}/{*path}", get(preview::preview))
         .nest("/api", api);
 
-    let app = Router::new()
-        .route("/", get(util::home))
-        .route("/_admin", get(util::redirect_home))
-        .route("/mentions-legales", get(util::mentions_legales))
-        .route("/confidentialite", get(util::confidentialite))
-        .route("/en", get(util::redirect_en))
-        .route("/en/", get(util::home_en))
-        .route("/en/legal-notice", get(util::legal_notice))
-        .route("/en/privacy", get(util::privacy))
+    Router::new()
+        .route("/", get(pages::home))
+        .route("/_admin", get(pages::redirect_home))
+        .route("/mentions-legales", get(pages::mentions_legales))
+        .route("/confidentialite", get(pages::confidentialite))
+        .route("/en", get(pages::redirect_en))
+        .route("/en/", get(pages::home_en))
+        .route("/en/legal-notice", get(pages::legal_notice))
+        .route("/en/privacy", get(pages::privacy))
         .nest("/_admin", admin)
         .fallback(serve::serve_site)
         .layer(
@@ -198,7 +207,17 @@ async fn run(data_dir: PathBuf) {
             ),
         )
         .layer(DefaultBodyLimit::max(64 * 1024))
-        .with_state(state.clone());
+        .with_state(state)
+}
+
+async fn run(data_dir: PathBuf) {
+    let state = AppState::open(Config::from_env(data_dir)).expect("données du serveur");
+    pages::prepare();
+    if !state.cfg.cookie_secure {
+        tracing::warn!(
+            "COOKIE_SECURE=0 : cookie de session envoyé aussi en HTTP (à n'utiliser qu'en local)"
+        );
+    }
 
     let bind = env_or("BIND", "127.0.0.1:8080");
     let listener = tokio::net::TcpListener::bind(&bind)
@@ -227,7 +246,7 @@ async fn run(data_dir: PathBuf) {
 
     axum::serve(
         listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
+        app(state.clone()).into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(shutdown_signal())
     .await

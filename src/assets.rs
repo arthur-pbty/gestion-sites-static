@@ -1,0 +1,140 @@
+//! Fichiers de l'interface (styles, scripts, polices), préparés une seule fois au démarrage :
+//! assemblés, minifiés, compressés au maximum, puis nommés d'après leur contenu. Une nouvelle
+//! version change l'adresse : le navigateur peut donc garder chaque fichier un an.
+
+use std::{collections::HashMap, sync::OnceLock};
+
+use axum::{
+    body::Bytes,
+    extract::Path as AxPath,
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use sha2::{Digest, Sha256};
+
+use crate::{
+    compress,
+    minify::{self, Kind},
+    util::set_admin_headers,
+};
+
+/// Polices du portfolio (licence SIL OFL 1.1), servies par l'application : aucun service tiers.
+const FONTS: [(&str, &[u8]); 4] = [
+    ("dm-sans.woff2", include_bytes!("../assets/fonts/dm-sans.woff2")),
+    ("dm-mono-400.woff2", include_bytes!("../assets/fonts/dm-mono-400.woff2")),
+    ("dm-mono-500.woff2", include_bytes!("../assets/fonts/dm-mono-500.woff2")),
+    ("space-grotesk.woff2", include_bytes!("../assets/fonts/space-grotesk.woff2")),
+];
+
+/// Une seule feuille de style par page, avec seulement ce qu'elle utilise.
+const STYLES: [(&str, &[&str]); 3] = [
+    ("login.css", &[include_str!("../assets/app.css")]),
+    ("legal.css", &[include_str!("../assets/app.css")]),
+    ("admin.css", &[include_str!("../assets/app.css")]),
+];
+
+const LANG_JS: &str = include_str!("../assets/js/lang.js");
+
+const SCRIPTS: [(&str, &[&str]); 3] = [
+    ("login.js", &[LANG_JS, include_str!("../assets/js/login.js")]),
+    ("lang.js", &[LANG_JS]),
+    (
+        "admin.js",
+        &[
+            include_str!("../assets/js/admin/core.js"),
+            include_str!("../assets/js/admin/dialogs.js"),
+            include_str!("../assets/js/admin/home.js"),
+            include_str!("../assets/js/admin/settings.js"),
+            include_str!("../assets/js/admin/files.js"),
+            include_str!("../assets/js/admin/highlight.js"),
+            include_str!("../assets/js/admin/editor.js"),
+            include_str!("../assets/js/admin/stats.js"),
+            include_str!("../assets/js/admin/upload.js"),
+            include_str!("../assets/js/admin/main.js"),
+        ],
+    ),
+];
+
+struct Asset {
+    content_type: &'static str,
+    raw: Bytes,
+    br: Option<Bytes>,
+}
+
+#[derive(Default)]
+pub struct Assets {
+    /// `admin.3f2a….css` → contenu.
+    files: HashMap<String, Asset>,
+    /// `admin.css` → `/_admin/assets/admin.3f2a….css`.
+    urls: HashMap<&'static str, String>,
+}
+
+/// Fichiers préparés au premier appel, fait au démarrage du serveur.
+pub fn all() -> &'static Assets {
+    static ALL: OnceLock<Assets> = OnceLock::new();
+    ALL.get_or_init(Assets::build)
+}
+
+impl Assets {
+    fn build() -> Self {
+        let mut a = Self::default();
+        for (name, data) in FONTS {
+            a.add(name, "font/woff2", Bytes::from_static(data), None);
+        }
+        // Les adresses des polices sont connues : le reste peut être préparé en parallèle.
+        let ready: Vec<_> = std::thread::scope(|s| {
+            let styles = STYLES.map(|(name, parts)| {
+                let source = a.fill(&parts.concat());
+                s.spawn(move || (name, "text/css; charset=utf-8", pack(source, Kind::Css)))
+            });
+            let scripts = SCRIPTS.map(|(name, parts)| {
+                // Une fonction englobante : les noms internes peuvent être raccourcis.
+                let source = format!("(()=>{{\"use strict\";\n{}\n}})();", parts.concat());
+                s.spawn(move || (name, "text/javascript; charset=utf-8", pack(source, Kind::Js)))
+            });
+            styles.into_iter().chain(scripts).map(|t| t.join().unwrap()).collect()
+        });
+        for (name, content_type, (raw, br)) in ready {
+            a.add(name, content_type, raw, Some(br));
+        }
+        a
+    }
+
+    fn add(&mut self, name: &'static str, content_type: &'static str, raw: Bytes, br: Option<Bytes>) {
+        let hash: String = Sha256::digest(&raw)[..6].iter().map(|b| format!("{b:02x}")).collect();
+        let (stem, ext) = name.rsplit_once('.').unwrap();
+        let file = format!("{stem}.{hash}.{ext}");
+        self.urls.insert(name, format!("/_admin/assets/{file}"));
+        self.files.insert(file, Asset { content_type, raw, br });
+    }
+
+    /// Remplace les repères `{{admin.css}}` par l'adresse du fichier.
+    pub fn fill(&self, text: &str) -> String {
+        let mut out = text.to_string();
+        for (name, url) in &self.urls {
+            out = out.replace(&format!("{{{{{name}}}}}"), url);
+        }
+        out
+    }
+}
+
+fn pack(source: String, kind: Kind) -> (Bytes, Bytes) {
+    let raw = minify::minify(source.as_bytes(), kind).unwrap_or(source.into_bytes());
+    let br = compress::brotli(&raw, compress::BEST);
+    (raw.into(), br.into())
+}
+
+pub async fn serve(method: Method, h: HeaderMap, AxPath(file): AxPath<String>) -> Response {
+    let Some(a) = all().files.get(&file) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mut res = compress::respond(&method, &h, &a.raw, a.br.as_ref());
+    let rh = res.headers_mut();
+    set_admin_headers(rh);
+    rh.insert(header::CONTENT_TYPE, HeaderValue::from_static(a.content_type));
+    rh.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=31536000, immutable"),
+    );
+    res
+}

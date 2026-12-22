@@ -1,62 +1,98 @@
+/* Outils communs : éléments, icônes, appels au serveur, messages et formats. */
 const $ = (id) => document.getElementById(id);
-const el = (tag, props = {}, ...kids) => {
-  const e = document.createElement(tag);
+function build(e, props, kids) {
   for (const [k, v] of Object.entries(props)) {
-    if (k === "class") e.className = v;
-    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
-    else e.setAttribute(k, v);
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v === true ? "" : v);
   }
-  for (const k of kids) e.append(k); // append() insère du texte, jamais du HTML
+  e.append(...kids.filter((k) => k != null && k !== false)); // append() insère du texte, jamais du HTML
   return e;
-};
+}
+const el = (tag, props = {}, ...kids) => build(document.createElement(tag), props, kids);
+const sv = (tag, props = {}, ...kids) => build(document.createElementNS("http://www.w3.org/2000/svg", tag), props, kids);
+const icon = (name) => sv("svg", { class: "icon", "aria-hidden": "true" }, sv("use", { href: "#i-" + name }));
 
-/* ---------- Administration ---------- */
 let csrf = "";
-let sites = [];
+let sites = [];      // tous les sites, par ordre alphabétique
 let cur = null;      // nom du site affiché
-let curPath = "";    // dossier courant (relatif au site)
+let curPath = "";    // dossier affiché, relatif au site
+const site = () => sites.find((s) => s.name === cur);
 
+/* ---------- Serveur ---------- */
+async function readSession() {
+  const r = await fetch("/_admin/api/me", { credentials: "same-origin" });
+  if (!r.ok) throw expired();
+  const me = await r.json();
+  csrf = me.csrf;
+  return me;
+}
+function expired() {
+  location.reload(); // la page de connexion garde l'adresse demandée
+  return new Error("Session expirée");
+}
+
+// `body` : un objet part en JSON, un texte part tel quel.
 async function api(method, url, body) {
-  const opts = { method, headers: { "X-CSRF-Token": csrf }, credentials: "same-origin" };
-  if (body !== undefined) {
-    opts.headers["Content-Type"] = "application/json";
-    opts.body = JSON.stringify(body);
-  }
-  const r = await fetch(url, opts);
-  if (r.status === 401) { location.reload(); throw new Error("Session expirée"); }
+  const text = typeof body === "string";
+  const send = () => fetch(url, {
+    method,
+    credentials: "same-origin",
+    headers: { "X-CSRF-Token": csrf, ...(body !== undefined && { "Content-Type": text ? "text/plain; charset=utf-8" : "application/json" }) },
+    body: text ? body : JSON.stringify(body),
+  }).catch(() => { throw new Error("Serveur injoignable. Vérifiez la connexion, puis réessayez."); });
+  if (method !== "GET") homeAt = 0; // les chiffres de l'accueil vont changer
+  let r = await send();
+  // Reconnecté dans un autre onglet : la session est bonne, seul le jeton a changé.
+  if (r.status === 403) { await readSession(); r = await send(); }
+  if (r.status === 401) throw expired();
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || `Erreur ${r.status}`);
+  if (!r.ok) throw Object.assign(new Error(j.error || `Erreur ${r.status}`), { status: r.status });
   return j;
 }
+const siteApi = (name, action = "", query) =>
+  `/_admin/api/sites/${encodeURIComponent(name)}${action && "/" + action}${query ? "?" + new URLSearchParams(query) : ""}`;
 
-function toast(msg, isErr = false) {
-  const t = el("div", { class: "toast" + (isErr ? " err" : "") }, msg);
+/* ---------- Messages ---------- */
+function toast(message, { error, action } = {}) {
+  const t = el("div", { class: "toast" + (error ? " err" : ""), role: error && "alert" }, el("span", {}, message));
+  if (action) t.append(el("button", { onclick: () => { t.remove(); action.run(); } }, action.label));
   $("toasts").append(t);
-  setTimeout(() => t.remove(), isErr ? 6000 : 3000);
+  // Reste affiché tant qu'on le survole ou qu'on y est au clavier.
+  let timer;
+  const wait = () => { clearTimeout(timer); timer = setTimeout(() => t.remove(), error || action ? 9000 : 3500); };
+  const hold = () => clearTimeout(timer);
+  for (const [name, run] of [["pointerenter", hold], ["focusin", hold], ["pointerleave", wait], ["focusout", wait]]) t.addEventListener(name, run);
+  wait();
 }
-const fail = (e) => toast(e.message || String(e), true);
+const fail = (e) => toast(e.message || String(e), { error: true });
 
-const fmtSize = (n) => {
-  if (n < 1024) return n + " o";
-  const u = ["Ko", "Mo", "Go", "To"];
+/* ---------- Formats ---------- */
+const nf = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 1 });
+const count = (n, one, many = one + "s") => `${nf.format(n)} ${n > 1 ? many : one}`;
+const sum = (list) => list.reduce((a, b) => a + b, 0);
+const pad = (n) => String(n).padStart(2, "0");
+function fmtSize(n) {
+  if (n < 1024) return `${n} o`;
   let i = -1;
-  do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
-  return n.toFixed(n < 10 ? 1 : 0) + " " + u[i];
-};
-const fmtDate = (s) => s ? new Date(s * 1000).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" }) : "";
-const enc = (p) => p.split("/").map(encodeURIComponent).join("/");
-const join = (a, b) => (a ? a + "/" : "") + b;
-const siteApi = (name) => `/_admin/api/sites/${encodeURIComponent(name)}`;
-
-function icon(name, dir) {
-  if (dir) return "📁";
-  const ext = name.split(".").pop().toLowerCase();
-  if (["html", "htm"].includes(ext)) return "🌐";
-  if (["css", "scss"].includes(ext)) return "🎨";
-  if (["js", "mjs", "json", "ts"].includes(ext)) return "⚙️";
-  if (["png", "jpg", "jpeg", "gif", "webp", "svg", "avif", "ico"].includes(ext)) return "🖼️";
-  if (["woff", "woff2", "ttf", "otf"].includes(ext)) return "🔤";
-  if (["mp4", "webm", "mp3", "ogg", "wav"].includes(ext)) return "🎞️";
-  if (ext === "zip") return "🗜️";
-  return "📄";
+  do { n /= 1024; i++; } while (n >= 1024 && i < 3);
+  return `${nf.format(n < 10 ? n : Math.round(n))} ${["Ko", "Mo", "Go", "To"][i]}`;
 }
+const fmtDate = (s, options = { dateStyle: "medium", timeStyle: "short" }) => new Date(s * 1000).toLocaleString("fr-FR", options);
+const fmtDay = (iso, options) => new Date(iso + "T00:00:00Z").toLocaleDateString("fr-FR", { ...options, timeZone: "UTC" });
+const relative = new Intl.RelativeTimeFormat("fr", { numeric: "auto" });
+function ago(s) {
+  const seconds = Date.now() / 1000 - s;
+  if (seconds < 60) return "à l’instant";
+  if (seconds < 3600) return relative.format(-Math.floor(seconds / 60), "minute");
+  const midnight = (d) => new Date(d).setHours(0, 0, 0, 0);
+  const days = Math.round((midnight(Date.now()) - midnight(s * 1000)) / 864e5);
+  if (!days) return relative.format(-Math.floor(seconds / 3600), "hour");
+  return days < 31 ? relative.format(-days, "day") : "le " + fmtDate(s, { dateStyle: "long" });
+}
+
+/* ---------- Chemins ---------- */
+const enc = (path) => path.split("/").map(encodeURIComponent).join("/");
+const join = (a, b) => (a ? a + "/" : "") + b;
+const base = (path) => path.split("/").pop();
+const parent = (path) => path.split("/").slice(0, -1).join("/");

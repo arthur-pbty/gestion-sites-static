@@ -36,7 +36,7 @@ const STYLES: [(&str, &[&str]); 4] = [
     ("login.css", &[BASE_CSS, include_str!("../assets/css/login.css")]),
     ("legal.css", &[BASE_CSS, include_str!("../assets/css/legal.css")]),
     ("error.css", &[BASE_CSS, include_str!("../assets/css/error.css")]),
-    ("admin.css", &[include_str!("../assets/app.css")]),
+    ("admin.css", &[BASE_CSS, include_str!("../assets/css/admin.css")]),
 ];
 
 const LANG_JS: &str = include_str!("../assets/js/lang.js");
@@ -143,4 +143,49 @@ pub async fn serve(method: Method, h: HeaderMap, AxPath(file): AxPath<String>) -
         HeaderValue::from_static("public, max-age=31536000, immutable"),
     );
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SCRIPTS;
+
+    const ADMIN: &str = include_str!("../assets/admin.html");
+
+    fn admin_js() -> String {
+        SCRIPTS.iter().find(|(n, _)| *n == "admin.js").unwrap().1.concat()
+    }
+
+    /// Morceaux de texte entre `start` et le guillemet suivant.
+    fn quoted<'a>(text: &'a str, start: &str) -> Vec<&'a str> {
+        text.split(start).skip(1).filter_map(|s| s.split('"').next()).collect()
+    }
+
+    /// Chaque icône demandée est dessinée dans la page, aucune n'est inutile, et aucun emoji
+    /// ne sert d'icône (leur dessin change d'un appareil à l'autre).
+    #[test]
+    fn icones_dessinees() {
+        let js = admin_js();
+        let drawn = quoted(ADMIN, "<symbol id=\"i-");
+        for name in quoted(&js, "icon(\"").into_iter().chain(quoted(ADMIN, "<use href=\"#i-")) {
+            assert!(drawn.contains(&name), "icône absente : {name}");
+        }
+        for name in &drawn {
+            let used = js.contains(&format!("\"{name}\"")) || ADMIN.contains(&format!("<use href=\"#i-{name}\""));
+            assert!(used, "icône inutile : {name}");
+        }
+        let emoji = |c: &char| matches!(*c as u32, 0x2600..=0x27BF | 0x2B00..=0x2BFF | 0xFE0F | 0xFF0B | 0x1F000..=0x1FAFF);
+        for text in [js.as_str(), ADMIN] {
+            let found: String = text.chars().filter(emoji).collect();
+            assert!(found.is_empty(), "emoji : {found}");
+        }
+    }
+
+    /// Chaque élément cherché par le script existe dans la page, une seule fois.
+    #[test]
+    fn elements_presents() {
+        let ids = quoted(ADMIN, " id=\"");
+        for id in quoted(&admin_js(), "$(\"") {
+            assert_eq!(ids.iter().filter(|i| **i == id).count(), 1, "élément : {id}");
+        }
+    }
 }

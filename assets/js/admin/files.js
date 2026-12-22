@@ -1,106 +1,133 @@
-/* ---------- Fichiers ---------- */
-let loadSeq = 0;
+/* ---------- Fichiers d'un site ---------- */
+const KINDS = [ // icône, extensions
+  ["html", "html htm xhtml vue"], ["css", "css scss less"], ["script", "js mjs ts jsx tsx json webmanifest map"],
+  ["image", "png jpg jpeg gif webp svg avif ico"], ["police", "woff woff2 ttf otf"],
+  ["media", "mp4 webm mov mp3 ogg wav"], ["zip", "zip gz tar 7z"],
+];
+const extension = (name) => name.slice(name.lastIndexOf(".") + 1).toLowerCase();
+const kindOf = (name) => KINDS.find(([, list]) => list.split(" ").includes(extension(name)))?.[0] || "fichier";
+const isPage = (name) => /\.x?html?$/i.test(name);
+
+let listSeq = 0;
+
 async function loadFiles() {
-  const seq = ++loadSeq;
+  const seq = ++listSeq, q = $("search").value.trim();
   renderCrumbs();
-  let data;
+  let r;
   try {
-    data = await api("GET", `${siteApi(cur)}/files?path=${encodeURIComponent(curPath)}`);
+    r = q ? await api("GET", siteApi(cur, "search", { q })) : await api("GET", siteApi(cur, "files", { path: curPath }));
   } catch (e) {
-    if (seq === loadSeq) { fail(e); if (curPath) go(cur); }
+    if (seq !== listSeq) return;
+    fail(e);
+    if (curPath) go(cur);
     return;
   }
-  if (seq !== loadSeq) return;
-  const s = sites.find((x) => x.name === cur);
-  const tbody = $("file-rows");
-  tbody.replaceChildren();
-  $("files-empty").hidden = data.entries.length > 0;
-  for (const f of data.entries) {
-    const rel = join(curPath, f.name);
-    const url = `/${cur}/${enc(rel)}${f.dir ? "/" : ""}`;
-    let link;
-    if (f.dir) link = el("a", { href: "#" + enc(cur) + "/" + enc(rel) }, f.name);
-    else if (isText(f.name)) link = el("a", { href: url, title: "Modifier", onclick: (ev) => { ev.preventDefault(); openEditor(rel); } }, f.name);
-    else link = el("a", { href: url, target: "_blank", rel: "noopener" }, f.name);
-    const nameText = el("div", { class: "name-text" }, link);
-    if (!f.dir && rel === s.index) nameText.append(el("span", { class: "badge" }, "page par défaut"));
-    // Taille et date sous le nom (affichées seulement sur petit écran).
-    nameText.append(el("span", { class: "sub" }, f.dir ? "Dossier" : `${fmtSize(f.size)} · ${fmtDate(f.modified)}`));
-    const nameCell = el("div", { class: "name" }, el("span", { class: "ico" }, icon(f.name, f.dir)), nameText);
-
-    // Liste unique des actions : boutons sur grand écran, menu « ⋯ » sur petit écran / tactile.
-    const actions = [];
-    if (!f.dir && isText(f.name)) actions.push({ label: "Modifier", run: () => openEditor(rel) });
-    if (!f.dir && /\.html?$/i.test(f.name) && rel !== s.index) actions.push({ label: "Définir par défaut", title: "Afficher ce fichier à /" + cur + "/", run: () => setIndex(rel) });
-    if (!f.dir && !isText(f.name)) actions.push({ label: "Ouvrir", run: () => window.open(url, "_blank", "noopener"), menuOnly: true });
-    if (f.dir) actions.push({ label: "Télécharger (.zip)", href: `${siteApi(cur)}/download?path=${encodeURIComponent(rel)}` });
-    actions.push({ label: "Renommer", run: () => renameEntry(rel, f.name) });
-    actions.push({ label: "Supprimer", danger: true, run: () => delEntry(rel, f.dir) });
-
-    const inline = el("span", { class: "acts-inline" });
-    for (const a of actions) {
-      if (a.menuOnly) continue;
-      const cls = "btn ghost small" + (a.danger ? " danger" : "");
-      inline.append(a.href
-        ? el("a", { class: cls, href: a.href, download: "" }, a.label.replace(" (.zip)", ""))
-        : el("button", { class: cls, title: a.title || a.label, onclick: a.run }, a.label));
-    }
-    const more = el("button", { class: "btn ghost small icon acts-more", "aria-label": `Actions pour ${f.name}`, "aria-haspopup": "menu" }, "⋯");
-    more.onclick = () => openMenu(more, actions);
-    const acts = el("td", { class: "acts" }, inline, more);
-    tbody.append(el("tr", {},
-      el("td", {}, nameCell),
-      el("td", { class: "num" }, f.dir ? "—" : fmtSize(f.size)),
-      el("td", { class: "num" }, fmtDate(f.modified)),
-      acts,
-    ));
+  if (seq !== listSeq) return;
+  const entries = q
+    ? r.results.map((f) => ({ ...f, rel: f.path, name: base(f.path), where: parent(f.path) }))
+    : r.entries.map((f) => ({ ...f, rel: join(curPath, f.name) }));
+  $("file-rows").replaceChildren(...entries.map(fileRow));
+  $("file-list").hidden = !entries.length;
+  const none = $("files-empty");
+  none.hidden = entries.length > 0 && !r.more;
+  none.textContent = r.more ? "Il y a d’autres résultats : précisez la recherche."
+    : q ? `Aucun fichier ne correspond à « ${q} ».`
+    : curPath ? "Ce dossier est vide." : "Ce site est vide. Déposez ses fichiers ici, ou un dossier entier.";
+  if (!q) {
+    $("index-missing").hidden = r.index_ok || (!curPath && !entries.length);
+    $("index-missing-name").textContent = site().index;
   }
+  // La ligne qui avait le focus n'existe plus : on repart du dossier affiché.
+  if (document.activeElement === document.body && moved) $("crumbs").lastChild.focus({ preventScroll: true });
 }
 
 function renderCrumbs() {
-  const c = $("crumbs");
-  c.classList.toggle("at-root", !curPath);
-  c.replaceChildren(el("a", { href: "#" + enc(cur) }, cur));
-  let acc = "";
-  for (const p of curPath ? curPath.split("/") : []) {
-    acc = join(acc, p);
-    c.append(el("span", { class: "sep" }, "/"), el("a", { href: "#" + enc(cur) + "/" + enc(acc) }, p));
-  }
+  const parts = curPath ? curPath.split("/") : [], c = $("crumbs");
+  c.replaceChildren(el("a", { href: "#" + cur }, cur));
+  parts.forEach((p, i) => c.append(el("span", { "aria-hidden": "true" }, "/"), el("a", { href: `#${cur}/${enc(parts.slice(0, i + 1).join("/"))}` }, p)));
+  c.lastChild.setAttribute("aria-current", "page");
 }
+
+function fileRow(f) {
+  const { rel, name, dir } = f, s = site(), url = `/${cur}/${enc(rel)}${dir ? "/" : ""}`, text = !dir && isText(name);
+  const link = dir ? el("a", { href: `#${cur}/${enc(rel)}` }, name)
+    : text ? el("a", { href: url, onclick: (e) => { if (!e.ctrlKey && !e.metaKey) { e.preventDefault(); openEditor(rel); } } }, name)
+    : el("a", { href: url, target: "_blank", rel: "noopener" }, name);
+  const more = el("button", { class: "more", "aria-label": `Actions pour ${name}`, "aria-haspopup": "menu", "aria-expanded": "false" }, icon("actions"));
+  more.onclick = () => openMenu(more, [
+    dir && { label: "Ouvrir", href: `#${cur}/${enc(rel)}` },
+    text && { label: "Modifier", run: () => openEditor(rel) },
+    !dir && { label: "Voir en ligne", href: url, blank: true },
+    { label: dir ? "Télécharger en .zip" : "Télécharger", href: siteApi(cur, "download", { path: rel }), download: true },
+    { label: "Renommer", run: () => renameEntry(rel) },
+    !dir && isPage(name) && rel !== s.index && { label: "Choisir comme page d’accueil", run: () => setIndex(rel) },
+    null,
+    { label: "Supprimer", danger: true, run: () => delEntry(rel, dir) },
+  ].filter((x) => x !== false));
+  return el("tr", {},
+    el("td", {}, el("div", { class: "name" }, icon(dir ? "dossier" : kindOf(name)), el("div", {},
+      link,
+      rel === s.index && el("span", { class: "tag" }, "Page d’accueil"),
+      f.where && el("small", {}, "dans " + f.where),
+      el("small", { class: "size" }, dir ? "Dossier" : `${fmtSize(f.size)} / ${ago(f.modified)}`)))),
+    el("td", { class: "num" }, dir ? "" : fmtSize(f.size)),
+    el("td", { class: "num", title: fmtDate(f.modified) }, ago(f.modified)),
+    el("td", {}, more));
+}
+
+const badName = (v) => /[\\/]|^\.\.?$/.test(v) ? "Ce nom contient un caractère interdit" : "";
+const badPath = (v) => /\\|(^|\/)\.\.?(\/|$)/.test(v) ? "Ce chemin n’est pas valable" : "";
+const inHere = (v) => join(curPath, v.replace(/^\/+|\/+$/g, ""));
 
 async function mkdir() {
-  const name = await ask({
-    title: "Nouveau dossier", value: "", placeholder: "images", ok: "Créer",
-    validate: (v) => !v ? "Champ requis" : /[\\]|^\.\.?$|(^|\/)\.\.(\/|$)/.test(v) ? "Nom invalide" : "",
-  });
+  const name = await ask({ title: "Nouveau dossier", value: "", placeholder: "images", ok: "Créer", validate: badPath });
   if (!name) return;
   try {
-    await api("POST", `${siteApi(cur)}/mkdir`, { path: join(curPath, name) });
+    await api("POST", siteApi(cur, "mkdir"), { path: inHere(name) });
     loadFiles();
   } catch (e) { fail(e); }
 }
 
-async function renameEntry(rel, oldName) {
-  const name = await ask({
-    title: "Renommer", value: oldName, ok: "Renommer",
-    validate: (v) => !v ? "Champ requis" : v.includes("/") || v.includes("\\") || v === "." || v === ".." ? "Nom invalide" : "",
-  });
-  if (!name || name === oldName) return;
+async function newFile() {
+  const name = await ask({ title: "Nouveau fichier", value: "", placeholder: "page.html", ok: "Créer", validate: badPath });
+  if (!name) return;
   try {
-    await api("POST", `${siteApi(cur)}/rename`, { from: rel, to: join(curPath, name) });
+    await api("PUT", siteApi(cur, "content", { path: inHere(name), create: 1 }), "");
+    await loadFiles();
+    openEditor(inHere(name));
+  } catch (e) { fail(e); }
+}
+
+async function renameEntry(rel) {
+  const name = await ask({ title: "Renommer", value: base(rel), ok: "Renommer", validate: badName });
+  if (!name || name === base(rel)) return;
+  try {
+    await api("POST", siteApi(cur, "rename"), { from: rel, to: join(parent(rel), name) });
     loadFiles();
   } catch (e) { fail(e); }
 }
 
-async function delEntry(rel, isDir) {
+async function delEntry(rel, dir) {
   const ok = await ask({
-    title: `Supprimer « ${rel.split("/").pop()} » ?`,
-    text: isDir ? "Le dossier et tout son contenu seront supprimés." : "Cette action est définitive.",
+    title: `Supprimer « ${base(rel)} » ?`,
+    text: `${dir ? "Le dossier part à la corbeille avec tout son contenu." : "Le fichier part à la corbeille."} Vous avez 30 jours pour le récupérer.`,
     ok: "Supprimer", danger: true,
   });
   if (!ok) return;
   try {
-    await api("DELETE", `${siteApi(cur)}/files?path=${encodeURIComponent(rel)}`);
+    const { trash } = await api("DELETE", siteApi(cur, "files", { path: rel }));
+    toast(`« ${base(rel)} » est à la corbeille`, { action: { label: "Annuler", run: () => undo(trash) } });
     loadFiles();
+  } catch (e) { fail(e); }
+}
+
+// Remet en place ce qu'une suppression vient d'envoyer à la corbeille.
+async function undo(id) {
+  try {
+    const r = await api("POST", `/_admin/api/trash/${id}/restore`, {});
+    await loadSites();
+    toast("Tout est revenu à sa place");
+    if (view === "home" || r.site !== cur) go(r.site);
+    else route();
   } catch (e) { fail(e); }
 }

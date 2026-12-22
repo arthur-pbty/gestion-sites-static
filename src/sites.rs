@@ -162,6 +162,22 @@ fn taken(name: &str) -> ApiError {
     ApiError::conflict(format!("Un site s'appelle déjà « {name} »"))
 }
 
+/// Nom d'un nouveau site, s'il est valable et libre.
+pub fn free_name(st: &State, input: &str) -> ApiResult<String> {
+    let name = site_name(input)?;
+    if st.sites.taken(&name) { Err(taken(&name)) } else { Ok(name) }
+}
+
+/// Ajoute un site vide (toujours pendant une modification exclusive).
+pub fn add(st: &State, name: &str, index: String) -> ApiResult<SiteMeta> {
+    std::fs::create_dir_all(st.sites.dir(name))?;
+    let meta = SiteMeta { index, created: now(), minify: true, images: true };
+    st.sites.map.write().unwrap().insert(name.to_string(), Arc::new(meta.clone()));
+    st.sites.save()?;
+    tracing::info!("site créé : {name}");
+    Ok(meta)
+}
+
 /// Prépare en arrière-plan ce que recevront les visiteurs (textes compressés, images WebP),
 /// pour un fichier ou un dossier qui vient de changer.
 pub fn refresh(st: &State, name: &str, changed: &Path) {
@@ -201,20 +217,13 @@ pub async fn create(
     _a: Admin,
     Json(b): Json<CreateBody>,
 ) -> ApiResult<Json<Value>> {
-    let name = site_name(&b.name)?;
     let index = match b.index.as_deref().map(str::trim) {
         None | Some("") => "index.html".to_string(),
         Some(i) => valid_index(i).ok_or_else(|| ApiError::bad("Fichier par défaut invalide"))?,
     };
     exclusive(&st, move |st| {
-        if st.sites.taken(&name) {
-            return Err(taken(&name));
-        }
-        std::fs::create_dir_all(st.sites.dir(&name))?;
-        let meta = SiteMeta { index, created: now(), minify: true, images: true };
-        st.sites.map.write().unwrap().insert(name.clone(), Arc::new(meta.clone()));
-        st.sites.save()?;
-        tracing::info!("site créé : {name}");
+        let name = free_name(st, &b.name)?;
+        let meta = add(st, &name, index)?;
         Ok(Json(site_json(&name, &meta)))
     })
     .await

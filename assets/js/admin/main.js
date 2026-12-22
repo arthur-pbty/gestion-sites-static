@@ -1,110 +1,148 @@
-/* ---------- Navigation (#site/chemin) ---------- */
-function go(site, path = "") {
-  const h = site ? "#" + enc(site) + (path ? "/" + enc(path) : "") : "#";
-  if (location.hash !== h) location.hash = h; else route();
+/* ---------- Navigation ---------- */
+// #                 accueil
+// #nom/chemin       fichiers
+// #nom?stats        statistiques
+// #nom?reglages     réglages
+let view = "";       // home, files, stats ou reglages
+let moved = false;   // vrai dès le premier changement de page demandé par l'utilisateur
+let turns = 0;
+
+function go(name, path = "", what = "") {
+  const hash = name ? "#" + name + (path && "/" + enc(path)) + (what && "?" + what) : "#";
+  if (location.hash === hash || (!name && !location.hash)) route();
+  else location.hash = hash;
 }
-function route() {
-  const raw = location.hash.slice(1);
-  const parts = raw ? raw.split("/").map(decodeURIComponent) : [];
-  const site = parts.shift() || null;
-  if (!site || !sites.some((s) => s.name === site)) {
-    cur = null;
-    renderSites();
-    $("site").hidden = true;
-    $("empty").hidden = false;
-    $("mb-title").textContent = "Sites";
-    setNav(false);
-    return;
+
+function readAddress() {
+  const [path, what = ""] = location.hash.slice(1).split("?");
+  try {
+    const [name, ...parts] = path.split("/").filter(Boolean).map(decodeURIComponent);
+    return { name, path: parts.join("/"), what };
+  } catch {
+    return {}; // adresse abîmée : accueil
   }
-  cur = site;
-  curPath = parts.filter(Boolean).join("/");
-  renderSites();
-  renderSite();
-  loadFiles();
-  if (tab === "stats") loadStats();
 }
 
-/* ---------- Tiroir (téléphone) ---------- */
-function setNav(open) {
-  document.body.classList.toggle("nav-open", open);
-  $("scrim").hidden = !open;
-  $("btn-menu").setAttribute("aria-expanded", String(open));
-  if (open) $("sidebar").querySelector(".site-list a.active, .site-list a, button")?.focus({ preventScroll: true });
+async function route() {
+  if ($("dlg").open) $("dlg-cancel").click();
+  closeMenu();
+  const { name, path, what } = readAddress();
+  if (name && !sites.some((s) => s.name === name)) {
+    toast(`Aucun site ne s’appelle « ${name} »`, { error: true });
+    history.replaceState(null, "", "/");
+    return route();
+  }
+  const before = `${view} ${cur}`, turn = ++turns;
+  cur = name || null;
+  view = !cur ? "home" : what === "stats" || what === "reglages" ? what : "files";
+  const changed = before !== `${view} ${cur}`;
+  if (changed || curPath !== path) $("search").value = "";
+  curPath = path || "";
+  document.title = (cur ? cur + " — " : "") + "Gestion des sites";
+  try {
+    if (cur) renderSite();
+    else if (!home) await loadHome();
+    else {
+      renderHome(); // tout de suite, avec les derniers chiffres connus
+      if (Date.now() - homeAt > 3000) loadHome().catch(fail);
+    }
+  } catch (e) { return fail(e); }
+  if (turn !== turns) return; // déjà parti ailleurs
+  $("view-home").hidden = view !== "home";
+  $("view-site").hidden = !cur;
+  // Une nouvelle page se lit depuis son titre, au clavier comme à l'écran.
+  if (changed && moved) {
+    scrollTo(0, 0);
+    $(cur ? "site-name" : "home-title").focus({ preventScroll: true });
+  }
 }
 
-function siteMenuItems() {
-  const s = sites.find((x) => x.name === cur);
+function renderSite() {
+  const s = site(), address = `${location.host}/${cur}/`;
+  $("site-name").replaceChildren(cur, el("i", {}, "."));
+  $("site-link").href = `/${cur}/`;
+  $("site-link").textContent = address;
+  $("site-date").textContent = s.created ? `/ depuis le ${fmtDate(s.created, { dateStyle: "long" })}` : "";
+  $("site-num").textContent = `A/P — ${pad(sites.indexOf(s) + 1)}`;
+  $("site-meta").textContent = address;
+  for (const a of $("tabs").children) {
+    const what = a.dataset.view;
+    a.href = "#" + cur + (what && "?" + what);
+    if ((what || "files") === view) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  }
+  $("view-files").hidden = view !== "files";
+  $("view-stats").hidden = view !== "stats";
+  $("view-settings").hidden = view !== "reglages";
+  if (view === "files") loadFiles();
+  else if (view === "stats") loadStats();
+  else renderSettings();
+}
+
+/* ---------- Menus ---------- */
+const siteItems = () => [
+  ...sites.map((s) => ({ label: s.name, href: "#" + s.name, current: s.name === cur })),
+  sites.length && null,
+  { label: "Tous les sites", href: "#", current: !cur },
+  { label: "Nouveau site", run: () => createSite() },
+].filter((x) => x !== 0);
+
+const importItems = () => {
+  const unzip = localStorage.getItem("unzip") !== "0";
   return [
-    { label: "Minifier le code", checked: s.minify !== false, run: () => { $("opt-minify").checked = !(s.minify !== false); toggleMinify({ target: $("opt-minify") }); } },
-    { label: "Optimiser les images", checked: s.images !== false, run: () => { $("opt-images").checked = !(s.images !== false); toggleImages({ target: $("opt-images") }); } },
-    { sep: true },
-    { label: `Page par défaut : ${s.index}`, run: editIndex },
-    { label: "Télécharger (.zip)", href: `${siteApi(s.name)}/download` },
-    { label: "Renommer le site", run: renameSite },
-    { sep: true },
-    { label: "Supprimer le site", danger: true, run: delSite },
+    { label: "Des fichiers", run: () => $("in-files").click() },
+    { label: "Un dossier", run: () => $("in-dir").click() },
+    null,
+    { label: "Décompresser les .zip", checked: unzip, run: () => localStorage.setItem("unzip", unzip ? "0" : "1") },
   ];
-}
+};
 
-function addMenuItems() {
-  return [
-    { label: "Importer des fichiers", run: () => $("in-files").click() },
-    { label: "Importer un dossier", run: () => $("in-dir").click() },
-    { sep: true },
-    { label: "Nouveau fichier", run: newFile },
-    { label: "Nouveau dossier", run: mkdir },
-  ];
+async function logout() {
+  try { await api("POST", "/_admin/logout"); } catch { /* déjà déconnecté */ }
+  location.replace("/");
 }
 
 /* ---------- Démarrage ---------- */
-async function init() {
-  try {
-    const me = await api("GET", "/_admin/api/me");
-    csrf = me.csrf;
-    $("whoami").textContent = me.username;
-    await loadSites();
-  } catch (e) { return fail(e); }
+function setup() {
+  const menu = (id, items) => { $(id).onclick = () => openMenu($(id), items()); };
+  menu("btn-sites", siteItems);
+  menu("btn-menu", () => [...siteItems(), null, { label: "← arthurp.fr", href: "https://arthurp.fr" }, { label: "Déconnexion", run: logout }]);
+  menu("btn-new", () => [{ label: "Un fichier", run: newFile }, { label: "Un dossier", run: mkdir }]);
+  menu("btn-import", importItems);
+  $("btn-logout").onclick = logout;
+  $("skip").onclick = (e) => { e.preventDefault(); $(cur ? "site-name" : "home-title").focus(); };
 
-  $("btn-new-site").onclick = newSite;
-  $("btn-index").onclick = editIndex;
-  $("btn-del-site").onclick = delSite;
-  $("btn-mkdir").onclick = mkdir;
-  $("btn-newfile").onclick = newFile;
+  const pick = (button, input, run) => {
+    if (button) $(button).onclick = () => $(input).click();
+    $(input).onchange = (e) => { const files = [...e.target.files]; e.target.value = ""; run(files); };
+  };
+  pick("btn-new-dir", "in-new-dir", (files) => newSiteFrom(files.map(inFolder)));
+  pick("btn-new-zip", "in-new-zip", (files) => newSiteFrom(files.map(loose)));
+  pick(null, "in-files", (files) => importHere(files.map(loose)));
+  pick(null, "in-dir", (files) => importHere(files.map(inFolder)));
+  $("btn-new-empty").onclick = () => createSite();
+  $("btn-cancel").onclick = () => sending?.abort?.();
+
+  let typing;
+  $("search").oninput = () => { clearTimeout(typing); typing = setTimeout(loadFiles, 150); };
+  $("btn-fix-index").onclick = $("btn-index").onclick = chooseIndex;
   $("btn-rename-site").onclick = renameSite;
-  $("opt-minify").onchange = toggleMinify;
-  $("opt-images").onchange = toggleImages;
-  setupEditor();
-  for (const b of document.querySelectorAll(".tab")) b.onclick = () => showTab(b.dataset.tab);
-  for (const b of document.querySelectorAll("#period button")) b.onclick = () => {
-    statDays = +b.dataset.days;
-    for (const x of document.querySelectorAll("#period button")) x.classList.toggle("active", x === b);
-    loadStats();
-  };
-  let rt;
-  window.addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => tab === "stats" && loadStats(), 200); });
-  $("btn-up-files").onclick = () => $("in-files").click();
-  $("btn-up-dir").onclick = () => $("in-dir").click();
-  $("in-files").onchange = (e) => { upload([...e.target.files].map((f) => ({ file: f, rel: f.name }))); e.target.value = ""; };
-  $("in-dir").onchange = (e) => { upload([...e.target.files].map((f) => ({ file: f, rel: f.webkitRelativePath || f.name }))); e.target.value = ""; };
-  $("btn-logout").onclick = async () => {
-    try { await api("POST", "/_admin/logout"); } catch {}
-    location.replace("/");
-  };
-  const unzip = $("opt-unzip");
-  unzip.checked = localStorage.getItem("unzip") !== "0";
-  unzip.onchange = () => localStorage.setItem("unzip", unzip.checked ? "1" : "0");
+  $("btn-del-site").onclick = delSite;
+  $("opt-minify").onchange = (e) => setOption({ minify: e.target.checked }, e.target.checked ? "Le code est allégé" : "Le code part tel quel");
+  $("opt-images").onchange = (e) => setOption({ images: e.target.checked }, e.target.checked ? "Les images sont allégées" : "Les images partent telles quelles");
 
-  setupDrop();
   setupMenu();
-  $("btn-menu").onclick = () => setNav(!document.body.classList.contains("nav-open"));
-  $("scrim").onclick = () => setNav(false);
-  $("btn-new-site-m").onclick = newSite;
-  $("btn-site-menu").onclick = () => openMenu($("btn-site-menu"), siteMenuItems());
-  $("btn-add").onclick = () => openMenu($("btn-add"), addMenuItems());
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && document.body.classList.contains("nav-open")) setNav(false); });
-  // Revenir sur grand écran (rotation, pliant déplié) ferme le tiroir.
-  matchMedia("(min-width: 761px)").addEventListener("change", (e) => { if (e.matches) setNav(false); });
-  window.addEventListener("hashchange", route);
-  route();
+  setupDrop();
+  setupStats();
+  setupEditor();
+  addEventListener("hashchange", () => { moved = true; route(); });
 }
-init();
+
+(async () => {
+  try {
+    const [me] = await Promise.all([readSession(), readAddress().name ? loadSites() : loadHome()]);
+    $("whoami").textContent = me.username;
+    setup();
+    await route();
+  } catch (e) { fail(e); }
+})();

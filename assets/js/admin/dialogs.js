@@ -1,101 +1,98 @@
-/* ---------- Dialogue générique (remplace prompt/confirm) ---------- */
-function ask({ title, text = "", value, placeholder = "", ok = "OK", danger = false, validate }) {
-  const dlg = $("dlg"), input = $("dlg-input"), hint = $("dlg-hint"), okBtn = $("dlg-ok");
+/* ---------- Dialogue : question, ou confirmation si `value` est absent ---------- */
+// hint(texte)     : aide affichée sous le champ pendant la frappe
+// validate(texte) : explication de ce qui ne va pas, "" si tout va bien
+// careful         : le bouton « Annuler » est présélectionné
+function ask({ title, text = "", value, placeholder = "", list = [], ok = "OK", danger = false, careful = false, hint, validate }) {
+  const dlg = $("dlg"), input = $("dlg-input"), help = $("dlg-hint"), question = value !== undefined;
   $("dlg-title").textContent = title;
   $("dlg-text").textContent = text;
   $("dlg-text").hidden = !text;
-  input.hidden = value === undefined;
+  $("dlg-list").replaceChildren(...list.map((v) => el("option", { value: v })));
+  $("dlg-ok").textContent = ok;
+  $("dlg-ok").classList.toggle("danger", danger);
+  dlg.classList.toggle("red", danger);
+  input.hidden = help.hidden = !question;
   input.value = value ?? "";
   input.placeholder = placeholder;
-  hint.textContent = "";
-  hint.className = "hint";
-  hint.hidden = value === undefined;
-  okBtn.textContent = ok;
-  okBtn.className = "btn primary" + (danger ? " danger-bg" : "");
+  const explain = (problem = "") => {
+    help.textContent = problem || (hint ? hint(input.value.trim()) : "");
+    help.classList.toggle("err", !!problem);
+  };
+  explain();
   return new Promise((resolve) => {
-    const done = (v) => { cleanup(); dlg.close(); resolve(v); };
-    const onSubmit = (ev) => {
-      ev.preventDefault();
-      if (value === undefined) return done(true);
-      const v = input.value.trim();
-      const msg = validate ? validate(v) : (v ? "" : "Champ requis");
-      if (msg) { hint.textContent = msg; hint.className = "hint err"; input.focus(); return; }
-      done(v);
-    };
-    const onCancel = () => done(null);
-    const cleanup = () => {
-      $("dlg-form").removeEventListener("submit", onSubmit);
-      $("dlg-cancel").removeEventListener("click", onCancel);
-      dlg.removeEventListener("cancel", onCancel);
-    };
-    $("dlg-form").addEventListener("submit", onSubmit);
-    $("dlg-cancel").addEventListener("click", onCancel);
-    dlg.addEventListener("cancel", onCancel);
+    const stop = new AbortController(), on = (target, name, run) => target.addEventListener(name, run, { signal: stop.signal });
+    const done = (v) => { stop.abort(); dlg.close(); resolve(v); };
+    on(input, "input", () => explain());
+    on($("dlg-form"), "submit", (e) => {
+      e.preventDefault();
+      if (!question) return done(true);
+      const v = input.value.trim(), problem = v ? validate?.(v) : "Ce champ est vide";
+      if (!problem) return done(v);
+      explain(problem);
+      input.focus();
+    });
+    on($("dlg-cancel"), "click", () => done(null));
+    on(dlg, "cancel", (e) => { e.preventDefault(); done(null); });
     dlg.showModal();
-    if (value !== undefined) { input.focus(); input.select(); } else okBtn.focus();
+    if (question) { input.focus(); input.select(); } else $(careful ? "dlg-cancel" : "dlg-ok").focus();
   });
 }
 
-/* ---------- Menu contextuel ---------- */
-// items : { label, run?, href?, danger?, checked?, sep? }
+/* ---------- Menu ---------- */
+// Éléments : { label, run | href, download, blank, current, checked, danger }, ou null pour un trait.
 let menuAnchor = null;
 function closeMenu() {
-  const m = $("menu");
-  if (m.hidden) return;
-  m.hidden = true;
-  menuAnchor?.setAttribute("aria-expanded", "false");
-  menuAnchor?.focus({ preventScroll: true });
+  if (!menuAnchor) return;
+  const anchor = menuAnchor;
   menuAnchor = null;
+  $("menu").hidden = true;
+  anchor.setAttribute("aria-expanded", "false");
+  anchor.focus({ preventScroll: true });
 }
 function openMenu(anchor, items) {
-  const m = $("menu");
-  if (!m.hidden && menuAnchor === anchor) return closeMenu();
+  const again = menuAnchor === anchor;
   closeMenu();
-  m.replaceChildren();
-  for (const it of items) {
-    if (it.sep) { m.append(el("hr")); continue; }
-    const b = el("button", { role: it.checked === undefined ? "menuitem" : "menuitemcheckbox", class: it.danger ? "danger" : "" });
-    if (it.checked !== undefined) {
-      b.setAttribute("aria-checked", String(it.checked));
-      b.append(el("span", { class: "check-mark" }, it.checked ? "✓" : ""));
-    }
-    b.append(it.label);
-    b.onclick = () => {
-      closeMenu();
-      if (it.href) { const a = el("a", { href: it.href, download: "" }); document.body.append(a); a.click(); a.remove(); }
-      else it.run?.();
-    };
-    m.append(b);
-  }
+  if (again) return;
+  const m = $("menu");
+  m.replaceChildren(...items.map((it) => {
+    if (!it) return el("hr");
+    const toggle = it.checked !== undefined;
+    return el(it.href ? "a" : "button", {
+      role: toggle ? "menuitemcheckbox" : "menuitem",
+      "aria-checked": toggle && String(it.checked),
+      "aria-current": it.current && "true",
+      class: it.danger && "danger",
+      href: it.href,
+      download: it.download,
+      target: it.blank && "_blank",
+      rel: it.blank && "noopener",
+      onclick: () => { closeMenu(); it.run?.(); },
+    }, toggle && el("span", { class: "box" }, it.checked ? icon("coche") : ""), it.label);
+  }));
   m.hidden = false;
-  // Positionnement sous le bouton, en restant dans l'écran (pliants, petits téléphones).
-  const r = anchor.getBoundingClientRect(), mw = m.offsetWidth, mh = m.offsetHeight;
-  const vw = document.documentElement.clientWidth, vh = window.innerHeight;
-  let left = Math.min(Math.max(8, r.right - mw), vw - mw - 8);
-  let top = r.bottom + 6;
-  if (top + mh > vh - 8) top = Math.max(8, r.top - mh - 6);
-  m.style.left = left + "px";
-  m.style.top = top + "px";
+  // Sous le bouton, sans sortir de l'écran.
+  const r = anchor.getBoundingClientRect(), wide = document.documentElement.clientWidth;
+  const below = r.bottom + 6, fits = below + m.offsetHeight <= innerHeight - 8;
+  m.style.left = Math.min(Math.max(8, r.right - m.offsetWidth), wide - m.offsetWidth - 8) + "px";
+  m.style.top = (fits ? below : Math.max(8, r.top - m.offsetHeight - 6)) + "px";
   menuAnchor = anchor;
   anchor.setAttribute("aria-expanded", "true");
-  m.querySelector("button")?.focus({ preventScroll: true });
+  m.querySelector("a, button").focus({ preventScroll: true });
 }
 function setupMenu() {
+  const m = $("menu");
   document.addEventListener("pointerdown", (e) => {
-    if (!$("menu").hidden && !$("menu").contains(e.target) && e.target !== menuAnchor && !menuAnchor?.contains(e.target)) closeMenu();
+    if (menuAnchor && !m.contains(e.target) && !menuAnchor.contains(e.target)) closeMenu();
   });
   document.addEventListener("keydown", (e) => {
-    const m = $("menu");
-    if (m.hidden) return;
-    if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeMenu(); return; }
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      e.preventDefault();
-      const items = [...m.querySelectorAll("button")];
-      const i = items.indexOf(document.activeElement);
-      items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
-    }
+    if (!menuAnchor) return;
+    const items = [...m.querySelectorAll("a, button")], i = items.indexOf(document.activeElement);
+    const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: -1 }[e.key];
+    if (to !== undefined) items.at(to % items.length).focus();
+    else if (e.key === "Escape" || e.key === "Tab") closeMenu();
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
   }, true);
-  window.addEventListener("resize", closeMenu);
-  $("main").addEventListener("scroll", closeMenu, { passive: true });
-  window.addEventListener("scroll", closeMenu, { passive: true });
+  for (const name of ["resize", "scroll"]) addEventListener(name, closeMenu, { passive: true });
 }

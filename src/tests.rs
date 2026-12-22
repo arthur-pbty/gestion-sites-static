@@ -871,7 +871,39 @@ async fn zip_abime_ne_change_rien() {
     let at = z.windows(4).position(|w| w == b"bien").unwrap();
     z[at] ^= 0xff; // le second fichier ne correspond plus à sa somme de contrôle
     t.refused(StatusCode::BAD_REQUEST, t.upload("essai", "", &[("x.zip", &z)])).await;
-    t.refused(StatusCode::BAD_REQUEST, t.upload("essai", "", &[("a.txt", b"a2"), ("x.zip", b"pas un zip")])).await;
+    let why = t.refused(StatusCode::BAD_REQUEST, t.upload("essai", "", &[("a.txt", b"a2"), ("x.zip", b"pas un zip")])).await;
+    assert_eq!(why, r#"{"error":"Cette archive .zip est abîmée ou incomplète"}"#, "un message sans jargon");
+}
+
+#[tokio::test]
+async fn creer_un_site_en_deposant() {
+    let t = T::new().await;
+    let r = t.upload("neuf", "create=1", &[("index.html", b"<p>neuf</p>"), ("css/a.css", b"p{}")]).await;
+    assert_eq!((r.status, &r.json()["files"], &r.json()["trash"]), (StatusCode::OK, &json!(2), &Value::Null));
+    assert_eq!(t.get("/neuf/", &[]).await.text(), "<p>neuf</p>");
+    // La suite d'un gros dossier arrive comme un import ordinaire.
+    assert_eq!(t.upload("neuf", "", &[("img/b.txt", b"b")]).await.status, StatusCode::OK);
+    let z = zip(&[("mon site/index.html", b"<p>zip</p>"), ("mon site/a/b.txt", b"b")]);
+    assert_eq!(t.upload("par-zip", "create=1", &[("mon site.zip", &z)]).await.status, StatusCode::OK);
+    assert_eq!((t.read("par-zip/index.html"), t.read("par-zip/a/b.txt")), ("<p>zip</p>".into(), "b".into()));
+    let t = t.restart().await;
+    let sites = t.admin("GET", "/_admin/api/sites", None).await.json();
+    let names: Vec<_> = sites.as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["neuf", "par-zip"]);
+}
+
+#[tokio::test]
+async fn creation_refusee_ne_laisse_rien() {
+    let t = T::new().await;
+    t.site("pris", &[("index.html", b"1")]).await;
+    let files: [(&str, &[u8]); 1] = [("index.html", b"2")];
+    t.refused(StatusCode::CONFLICT, t.upload("pris", "create=1", &files)).await;
+    t.refused(StatusCode::BAD_REQUEST, t.upload("en", "create=1", &files)).await;
+    t.refused(StatusCode::BAD_REQUEST, t.upload("Mon%20Site", "create=1", &files)).await;
+    t.refused(StatusCode::BAD_REQUEST, t.upload("neuf", "create=1", &[("x.zip", b"pas un zip")])).await;
+    t.refused(StatusCode::NOT_FOUND, t.upload("neuf", "", &files)).await;
+    let sites = t.admin("GET", "/_admin/api/sites", None).await.json();
+    assert_eq!(sites.as_array().unwrap().len(), 1, "{sites}");
 }
 
 #[tokio::test]
@@ -1183,4 +1215,36 @@ async fn erreurs_de_connexion_traduisibles() {
     }
     statuses.dedup();
     assert_eq!(statuses, [401, 429]);
+}
+
+/* ---------- Page d'un site ---------- */
+
+#[tokio::test]
+async fn liste_dit_si_la_page_par_defaut_existe() {
+    let t = T::new().await;
+    t.site("essai", &[("a.txt", b"a"), ("public/accueil.html", b"<p>1</p>")]).await;
+    let found = async |path: &str| {
+        let r = t.admin("GET", &format!("/_admin/api/sites/essai/files?path={path}"), None).await.json();
+        r["index_ok"].clone()
+    };
+    assert_eq!((found("").await, found("public").await), (json!(false), json!(false)));
+    t.admin("PUT", "/_admin/api/sites/essai", Some(json!({ "index": "public/accueil.html" }))).await;
+    assert_eq!((found("").await, found("public").await), (json!(true), json!(true)));
+}
+
+#[tokio::test]
+async fn telecharger_un_fichier_tel_quel() {
+    let t = T::new().await;
+    let page = b"<!-- note -->\n<p>  tel quel  </p>\n";
+    t.site("essai", &[("été #1.html", page), ("img/a.txt", b"a")]).await;
+    let get = async |path: &str| t.admin("GET", &format!("/_admin/api/sites/essai/download?path={path}"), None).await;
+    let r = get("%C3%A9t%C3%A9%20%231.html").await;
+    assert_eq!((r.status, &r.body[..]), (StatusCode::OK, &page[..]));
+    assert_eq!(r.header("content-type"), "application/octet-stream");
+    let name = r.header("content-disposition");
+    assert!(name.starts_with("attachment") && name.contains("%C3%A9t%C3%A9%20%231.html"), "{name}");
+    // Un dossier reste une archive, et rien ne sort du site.
+    assert_eq!(get("img").await.header("content-type"), "application/zip");
+    assert_eq!(get("..%2f..%2fadmin.json").await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(get("absent.txt").await.status, StatusCode::NOT_FOUND);
 }

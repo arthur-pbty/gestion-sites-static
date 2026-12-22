@@ -17,7 +17,7 @@ use tokio::io::AsyncWriteExt;
 use crate::{
     State,
     auth::Admin,
-    sites::refresh,
+    sites::{self, refresh},
     trash::{self, Batch, Kind, Placed},
     util::{ApiError, ApiResult, exclusive, inner_rel, join_safe, no_symlink, safe_rel},
 };
@@ -69,7 +69,8 @@ pub async fn list(
                 .cmp(&b["name"].as_str().unwrap_or("").to_lowercase())
         })
     });
-    Ok(Json(json!({ "path": q.path, "entries": entries })))
+    let index_ok = st.sites.get(&name).is_some_and(|m| root.join(&m.index).is_file());
+    Ok(Json(json!({ "path": q.path, "entries": entries, "index_ok": index_ok })))
 }
 
 #[derive(Deserialize)]
@@ -158,6 +159,9 @@ pub struct UploadQuery {
     /// Décompresser automatiquement les fichiers .zip (1 par défaut).
     #[serde(default = "yes")]
     unzip: u8,
+    /// 1 = nouveau site, créé seulement si tout est bien arrivé.
+    #[serde(default)]
+    create: u8,
     /// Entrée de la corbeille ouverte par l'envoi précédent d'un même import.
     trash: Option<String>,
 }
@@ -185,7 +189,12 @@ pub async fn upload(
     Query(q): Query<UploadQuery>,
     mut mp: Multipart,
 ) -> ApiResult<Json<Value>> {
-    st.sites.require(&name)?;
+    let create = q.create != 0;
+    // Vérifié avant de recevoir quoi que ce soit, puis de nouveau au moment d'écrire.
+    let destination = move |st: &State, name: &str| {
+        if create { sites::free_name(st, name) } else { st.sites.require(name).map(|_| name.to_string()) }
+    };
+    let name = destination(&st, &name)?;
     let base = safe_rel(&q.path).ok_or_else(|| ApiError::bad("Chemin invalide"))?;
     let broken = |e: MultipartError| ApiError::bad(format!("Envoi interrompu : {e}"));
 
@@ -238,9 +247,13 @@ pub async fn upload(
 
     exclusive(&st, move |st| {
         let _tmp = tmp; // effacé à la fin, quoi qu'il arrive
-        let root = st.sites.require(&name)?;
+        let name = destination(st, &name)?;
+        let root = st.sites.dir(&name);
         let files = import.files.iter().map(|(place, _)| (place.as_path(), false));
         trash::check(&root, files.chain(import.dirs.iter().map(|d| (d.as_path(), true))))?;
+        if create {
+            sites::add(st, &name, "index.html".into())?;
+        }
         let mut kept = q
             .trash
             .and_then(|id| st.trash.resume(&id, &name))
@@ -277,9 +290,13 @@ fn extract_zip(
     import: &mut Import,
     room: &mut u64,
 ) -> ApiResult<usize> {
+    let damaged = |e: &dyn std::fmt::Display| {
+        tracing::warn!("archive refusée : {e}");
+        ApiError::bad("Cette archive .zip est abîmée ou incomplète")
+    };
     let f = std::fs::File::open(archive)?;
     let mut ar = zip::ZipArchive::new(std::io::BufReader::new(f))
-        .map_err(|e| ApiError::bad(format!("Archive zip invalide : {e}")))?;
+        .map_err(|e| damaged(&e))?;
     if ar.len() > MAX_ZIP_ENTRIES {
         return Err(ApiError::bad("Archive contenant trop de fichiers"));
     }
@@ -287,7 +304,7 @@ fn extract_zip(
     // Collecte des chemins valides.
     let mut items: Vec<(usize, PathBuf, bool)> = Vec::with_capacity(ar.len());
     for i in 0..ar.len() {
-        let e = ar.by_index_raw(i).map_err(|e| ApiError::bad(e.to_string()))?;
+        let e = ar.by_index_raw(i).map_err(|e| damaged(&e))?;
         if e.is_symlink() {
             continue;
         }
@@ -329,14 +346,12 @@ fn extract_zip(
             import.dirs.push(parent.join(rel));
             continue;
         }
-        let mut entry = ar.by_index(i).map_err(|e| ApiError::bad(e.to_string()))?;
+        let mut entry = ar.by_index(i).map_err(|e| damaged(&e))?;
         let part = into.join(i.to_string());
         let mut out = std::fs::File::create(&part)?;
         loop {
             // Une erreur de lecture vient de l'archive ; une erreur d'écriture, du disque.
-            let n = entry
-                .read(&mut buf)
-                .map_err(|e| ApiError::bad(format!("Archive corrompue : {e}")))?;
+            let n = entry.read(&mut buf).map_err(|e| damaged(&e))?;
             if n == 0 {
                 break;
             }
@@ -507,7 +522,7 @@ fn build_zip(dir: &Path, out: &Path) -> Result<usize, String> {
     Ok(count)
 }
 
-/// Télécharge un site entier (ou un dossier) sous forme d'archive .zip.
+/// Télécharge un dossier (ou tout le site) en `.zip`, ou un fichier tel qu'il a été importé.
 pub async fn download(
     AxState(st): AxState<State>,
     _a: Admin,
@@ -516,54 +531,49 @@ pub async fn download(
 ) -> ApiResult<axum::response::Response> {
     use axum::{body::Body, http::header, response::IntoResponse};
     let root = st.sites.require(&name)?;
-    let dir = target(&root, &q.path)?;
-    no_symlink(&root, &dir)?;
-    if !tokio::fs::metadata(&dir).await?.is_dir() {
-        return Err(ApiError::bad("Ce n'est pas un dossier"));
-    }
-    let tmp = tempfile::Builder::new()
-        .prefix("dl-")
-        .suffix(".zip")
-        .tempfile_in(&st.cfg.tmp_dir)
-        .map_err(ApiError::internal)?
-        .into_temp_path();
-    let (d, t) = (dir.clone(), tmp.to_path_buf());
-    tokio::task::spawn_blocking(move || build_zip(&d, &t))
-        .await
-        .map_err(ApiError::internal)?
-        .map_err(ApiError::internal)?;
-    let file = tokio::fs::File::open(&tmp).await?;
-    let len = file.metadata().await?.len();
-    // Sous Linux, le fichier reste lisible après suppression tant qu'il est ouvert.
-    drop(tmp);
-    let base = match dir.file_name().and_then(|n| n.to_str()) {
-        Some(n) if !q.path.is_empty() => format!("{name}-{n}"),
-        _ => name.clone(),
+    let path = target(&root, &q.path)?;
+    no_symlink(&root, &path)?;
+    let own = path.file_name().unwrap_or_default().to_string_lossy();
+    let (file, kind, saved_as) = if tokio::fs::metadata(&path).await?.is_dir() {
+        let tmp = tempfile::Builder::new()
+            .prefix("dl-")
+            .suffix(".zip")
+            .tempfile_in(&st.cfg.tmp_dir)
+            .map_err(ApiError::internal)?
+            .into_temp_path();
+        let (dir, zip) = (path.clone(), tmp.to_path_buf());
+        tokio::task::spawn_blocking(move || build_zip(&dir, &zip))
+            .await
+            .map_err(ApiError::internal)?
+            .map_err(ApiError::internal)?;
+        // Sous Linux, l'archive reste lisible une fois effacée tant qu'elle est ouverte.
+        let file = tokio::fs::File::open(&tmp).await?;
+        let saved_as = if path == root { format!("{name}.zip") } else { format!("{name}-{own}.zip") };
+        (file, "application/zip", saved_as)
+    } else {
+        (tokio::fs::File::open(&path).await?, "application/octet-stream", own.into_owned())
     };
-    let fname: String = base
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let body = Body::from_stream(tokio_util::io::ReaderStream::with_capacity(
-        file,
-        256 * 1024,
-    ));
+    let len = file.metadata().await?.len();
     Ok((
         [
-            (header::CONTENT_TYPE, "application/zip".to_string()),
+            (header::CONTENT_TYPE, kind.to_string()),
             (header::CONTENT_LENGTH, len.to_string()),
-            (
-                header::CONTENT_DISPOSITION,
-                format!("attachment; filename=\"{fname}.zip\""),
-            ),
+            (header::CONTENT_DISPOSITION, attachment(&saved_as)),
         ],
-        body,
+        Body::from_stream(tokio_util::io::ReaderStream::with_capacity(file, 256 * 1024)),
     )
         .into_response())
+}
+
+/// Nom proposé au navigateur pour enregistrer un fichier, accents compris (RFC 6266).
+fn attachment(name: &str) -> String {
+    let mut out = String::from("attachment; filename*=UTF-8''");
+    for b in name.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }

@@ -1,68 +1,65 @@
-async function setIndex(path) {
+/* ---------- Réglages d'un site ---------- */
+function renderSettings() {
+  const s = site();
+  $("set-index").textContent = s.index;
+  $("opt-minify").checked = s.minify;
+  $("opt-images").checked = s.images;
+  $("btn-download").href = siteApi(cur, "download");
+}
+
+async function setOption(change, message) {
   try {
-    await api("PUT", siteApi(cur), { index: path });
+    await api("PUT", siteApi(cur), change);
+    toast(message);
+  } catch (e) { fail(e); }
+  await loadSites();
+  route();
+}
+
+const setIndex = (path) => setOption({ index: path }, `Page d’accueil : ${path}`);
+
+async function chooseIndex() {
+  let pages, more;
+  try {
+    const r = await api("GET", siteApi(cur, "search", { q: "htm" }));
+    pages = r.results.filter((f) => !f.dir && isPage(f.path)).map((f) => f.path);
+    more = r.more;
+  } catch (e) { return fail(e); }
+  const s = site();
+  if (!pages.length) return toast("Ce site ne contient encore aucune page .html", { error: true });
+  const v = await ask({
+    title: "Page d’accueil",
+    text: `Elle s’affiche quand on visite ${location.host}/${cur}/`,
+    value: pages.includes(s.index) ? s.index : pages.length === 1 ? pages[0] : "",
+    placeholder: pages[0], list: pages, ok: "Enregistrer",
+    hint: () => `${count(pages.length, "page")} dans ce site`,
+    validate: (v) => more || pages.includes(v) ? "" : "Aucune page ne porte ce nom",
+  });
+  if (v && v !== s.index) setIndex(v);
+}
+
+async function renameSite() {
+  const to = await askName({ title: "Renommer le site", text: "L’adresse actuelle ne fonctionnera plus.", value: cur, ok: "Renommer" }, cur);
+  if (!to || to === cur) return;
+  try {
+    await api("POST", siteApi(cur, "rename-site"), { to });
     await loadSites();
-    renderSite();
-    loadFiles();
-    toast(`Page par défaut : ${path}`);
+    toast(`Le site s’appelle maintenant « ${to} »`);
+    go(to, "", "reglages");
   } catch (e) { fail(e); }
 }
 
-async function editIndex() {
-  const s = sites.find((x) => x.name === cur);
-  const v = await ask({
-    title: "Page par défaut",
-    text: `Fichier affiché quand on visite /${s.name}/ (chemin relatif à la racine du site).`,
-    value: s.index, placeholder: "index.html", ok: "Enregistrer",
-  });
-  if (v) setIndex(v.replace(/^\/+/, ""));
-}
-
 async function delSite() {
+  const name = cur;
   const ok = await ask({
-    title: `Supprimer « ${cur} » ?`,
-    text: "Le site et tous ses fichiers seront définitivement supprimés.",
+    title: `Supprimer « ${name} » ?`,
+    text: "Le site n’est plus en ligne et part à la corbeille avec ses réglages et ses statistiques. Vous avez 30 jours pour le récupérer.",
     ok: "Supprimer", danger: true,
   });
   if (!ok) return;
   try {
-    await api("DELETE", siteApi(cur));
-    toast(`Site « ${cur} » supprimé`);
-    await loadSites();
+    const { trash } = await api("DELETE", siteApi(name));
+    toast(`« ${name} » est à la corbeille`, { action: { label: "Annuler", run: () => undo(trash) } });
     go(null);
   } catch (e) { fail(e); }
-}
-
-async function renameSite() {
-  const to = await ask({
-    title: "Renommer le site",
-    text: "L'adresse du site deviendra /nouveau-nom/ (l'ancienne adresse ne fonctionnera plus).",
-    value: cur, ok: "Renommer",
-    validate: (v) => NAME_RE.test(v.toLowerCase()) ? "" : "Lettres minuscules, chiffres, - et _ uniquement",
-  });
-  if (!to || to.toLowerCase() === cur) return;
-  try {
-    const s = await api("POST", `${siteApi(cur)}/rename-site`, { to: to.toLowerCase() });
-    await loadSites();
-    toast(`Site renommé en « ${s.name} »`);
-    go(s.name, curPath);
-  } catch (e) { fail(e); }
-}
-
-async function toggleImages(ev) {
-  const on = ev.target.checked;
-  try {
-    await api("PUT", siteApi(cur), { images: on });
-    await loadSites();
-    toast(on ? "Optimisation des images activée" : "Optimisation des images désactivée");
-  } catch (e) { ev.target.checked = !on; fail(e); }
-}
-
-async function toggleMinify(ev) {
-  const on = ev.target.checked;
-  try {
-    await api("PUT", siteApi(cur), { minify: on });
-    await loadSites();
-    toast(on ? "Minification activée" : "Minification désactivée");
-  } catch (e) { ev.target.checked = !on; fail(e); }
 }

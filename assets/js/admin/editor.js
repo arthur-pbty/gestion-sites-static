@@ -26,9 +26,8 @@ function edUpdate() {
     lines.textContent = Array.from({ length: n }, (_, i) => i + 1).join("\n");
     lines.dataset.n = n;
   }
-  const st = $("ed-status");
-  st.textContent = edDirty() ? "● modifié" : "";
-  st.className = edDirty() ? "dirty" : "muted";
+  const status = edDirty() ? "Modifications non enregistrées" : "";
+  if ($("ed-status").textContent !== status) $("ed-status").textContent = status;
   if (!ed.hlFrame) ed.hlFrame = requestAnimationFrame(edHighlight);
 }
 
@@ -62,7 +61,7 @@ function reloadPreview() {
 function setPreview(on) {
   ed.preview = on;
   localStorage.setItem("preview", on ? "1" : "0");
-  $("ed-preview").classList.toggle("active", on);
+  $("ed-preview").setAttribute("aria-pressed", String(on));
   $("editor").classList.toggle("with-preview", on);
   if (on) { sendDraft(); }
   else { const f = $("ed-frame"); f.src = "about:blank"; delete f.dataset.url; }
@@ -75,13 +74,7 @@ async function sendDraft() {
   const site = ed.site, path = ed.path;
   try {
     if (edDirty()) {
-      const r = await fetch(`${siteApi(site)}/draft?path=${encodeURIComponent(path)}`, {
-        method: "PUT",
-        headers: { "X-CSRF-Token": csrf, "Content-Type": "text/plain; charset=utf-8" },
-        body: edText().value,
-        credentials: "same-origin",
-      });
-      if (!r.ok) return;
+      await api("PUT", siteApi(site, "draft", { path }), edText().value);
       ed.hasDraft = true;
     } else if (ed.hasDraft) {
       await dropDraft();
@@ -93,20 +86,20 @@ async function sendDraft() {
 async function dropDraft() {
   if (!ed.hasDraft || ed.path === null) return;
   ed.hasDraft = false;
-  try { await api("DELETE", `${siteApi(ed.site)}/draft?path=${encodeURIComponent(ed.path)}`); } catch {}
+  try { await api("DELETE", siteApi(ed.site, "draft", { path: ed.path })); } catch {}
 }
 
 async function openEditor(rel) {
   let content;
   try {
-    content = (await api("GET", `${siteApi(cur)}/content?path=${encodeURIComponent(rel)}`)).content;
+    content = (await api("GET", siteApi(cur, "content", { path: rel }))).content;
   } catch (e) { return fail(e); }
   Object.assign(ed, { site: cur, path: rel, saved: content, lang: langOf(rel), hasDraft: false });
   $("ed-path").textContent = `${cur}/${rel}`;
   $("ed-open").href = `/${cur}/${enc(rel)}`;
   const t = edText();
   t.value = content;
-  $("editor").hidden = false;
+  showEditor(true);
   t.setSelectionRange(0, 0);
   t.scrollTop = 0;
   edUpdate();
@@ -116,17 +109,10 @@ async function openEditor(rel) {
   t.focus();
 }
 
-async function putContent(site, path, content, create) {
-  const r = await fetch(`${siteApi(site)}/content?path=${encodeURIComponent(path)}&create=${create ? 1 : 0}`, {
-    method: "PUT",
-    headers: { "X-CSRF-Token": csrf, "Content-Type": "text/plain; charset=utf-8" },
-    body: content,
-    credentials: "same-origin",
-  });
-  if (r.status === 401) { location.reload(); throw new Error("Session expirée"); }
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || `Erreur ${r.status}`);
-  return j;
+// L'éditeur couvre la page : ce qui est dessous n'est plus accessible au clavier.
+function showEditor(on) {
+  $("editor").hidden = !on;
+  $("main").inert = $("topbar").inert = on;
 }
 
 async function saveEditor() {
@@ -135,7 +121,7 @@ async function saveEditor() {
   $("ed-save").disabled = true;
   const content = edText().value;
   try {
-    await putContent(ed.site, ed.path, content, false);
+    await api("PUT", siteApi(ed.site, "content", { path: ed.path }), content);
     ed.saved = content;
     ed.hasDraft = false; // le serveur supprime le brouillon à l'enregistrement
     edUpdate();
@@ -152,7 +138,7 @@ async function closeEditor() {
   }
   clearTimeout(ed.draftTimer);
   await dropDraft();
-  $("editor").hidden = true;
+  showEditor(false);
   const f = $("ed-frame"); f.src = "about:blank"; delete f.dataset.url;
   ed.path = null;
   if (cur) loadFiles();
@@ -200,18 +186,4 @@ function setupEditor() {
   $("ed-close").onclick = closeEditor;
   $("ed-preview").onclick = () => setPreview(!ed.preview);
   window.addEventListener("beforeunload", (e) => { if (edDirty()) e.preventDefault(); });
-}
-
-async function newFile() {
-  const name = await ask({
-    title: "Nouveau fichier", value: "", placeholder: "page.html", ok: "Créer",
-    validate: (v) => !v ? "Champ requis" : /\\|(^|\/)\.\.?(\/|$)/.test(v) ? "Nom invalide" : "",
-  });
-  if (!name) return;
-  const rel = join(curPath, name.replace(/^\/+/, ""));
-  try {
-    await putContent(cur, rel, "", true);
-    loadFiles();
-    openEditor(rel);
-  } catch (e) { fail(e); }
 }

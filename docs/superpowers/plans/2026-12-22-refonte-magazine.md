@@ -46,7 +46,7 @@
 
 ---
 
-### Tâche 1 : fichiers de l'interface préparés au démarrage
+### Task 1: fichiers de l'interface préparés au démarrage
 
 **Files:** Create `src/compress.rs`, `src/assets.rs`, `src/pages.rs`, `src/tests.rs`, `assets/js/admin/*.js` (découpage de `app.js` sans changement de comportement), `assets/js/login.js` ; Modify `src/main.rs`, `src/util.rs`, `Cargo.toml`, `assets/*.html`, `assets/en/*.html`.
 
@@ -63,7 +63,7 @@
 - [ ] `cargo test` : tout passe ; démarrage mesuré sous 1 s en version finale.
 - [ ] Commit.
 
-### Tâche 2 : fichiers texte des sites compressés d'avance
+### Task 2: fichiers texte des sites compressés d'avance
 
 **Files:** Create `src/cache.rs` ; Modify `src/minify.rs`, `src/serve.rs`, `src/images.rs`, `src/sites.rs`, `src/main.rs`.
 
@@ -76,7 +76,7 @@ Règles : qualité 11 jusqu'à 1 Mo, 9 au-delà ; un seul calcul à la fois ; 12
 - [ ] Essais : `brotli_prepare_en_arriere_plan`, `json_svg_et_txt`, `revalidation_304`, `changer_l_option_change_l_etag`, `latin1_intact` (pas de `charset` ajouté), `br_fourni_utilise`, `cache_borne` (le moins récent part), `image_renommee_sans_ancienne_variante`, `isolation_aussi_sur_le_404_du_site`.
 - [ ] Les voir échouer, implémenter, tout voir passer, commit.
 
-### Tâche 3 : corbeille
+### Task 3: corbeille
 
 **Files:** Create `src/trash.rs` ; Modify `src/files.rs` (`remove`, `write_content`), `src/sites.rs` (`remove`, `rename`), `src/stats.rs`, `src/main.rs`.
 
@@ -92,7 +92,7 @@ Règles : identifiant `<13 chiffres>-<6 hexa>`, tout autre format → 404. L'anc
 - [ ] Essais : `fichier_supprime_puis_restaure`, `dossier_supprime_puis_restaure` (avec sous-dossier vide et nom `été #1 100 %.html`), `enregistrer_garde_l_ancienne_version`, `enregistrer_a_l_identique` (date et corbeille inchangées), `restaurer_garde_la_version_actuelle`, `site_supprime_puis_restaure` (fichiers, réglages, statistiques), `site_restaure_sous_un_autre_nom`, `restaurer_sans_le_site` (message, élément gardé), `conflit_dossier_a_la_place_du_fichier` (rien ne bouge), `renommer_un_site_suit`, `purge_apres_30_jours`, `vider`, `identifiant_invalide`, `relue_au_demarrage`, `corbeille_reservee_a_l_admin`.
 - [ ] Les voir échouer, implémenter (purge au démarrage puis chaque heure), tout voir passer, commit.
 
-### Tâche 4 : import sans casse
+### Task 4: import sans casse
 
 **Files:** Modify `src/files.rs` (`upload`, `extract_zip`).
 
@@ -103,7 +103,7 @@ Règle : tout est reçu et décompressé dans `data/tmp` ; le site n'est modifi�
 - [ ] Essais : `reimport_identique` (`unchanged` = nombre de fichiers, `trash` nul, dates inchangées), `import_garde_les_versions_remplacees`, `zip_abime_ne_change_rien`, `zip_trop_gros_ne_change_rien`, `plusieurs_envois_une_seule_entree`, `meme_fichier_deux_fois` (la corbeille garde la version d'avant l'import), `zip_sans_dossier_englobant` (comportement actuel conservé).
 - [ ] Les voir échouer, implémenter, tout voir passer, commit.
 
-### Tâche 5 : chiffres de l'accueil et recherche
+### Task 5: chiffres de l'accueil et recherche
 
 **Files:** Create `src/overview.rs`, `src/search.rs` ; Modify `src/stats.rs`, `src/main.rs`.
 
@@ -115,7 +115,7 @@ Règle : tout est reçu et décompressé dans `data/tmp` ; le site n'est modifi�
 - [ ] Essais : `chiffres_de_l_accueil`, `page_par_defaut_absente`, `recherche_sans_accents_ni_majuscules`, `recherche_accents_decomposes`, `recherche_plusieurs_mots`, `recherche_limitee`.
 - [ ] Les voir échouer, implémenter, tout voir passer, commit.
 
-### Tâche 6 : pages publiques (connexion, pages légales, 404)
+### Task 6: pages publiques (connexion, pages légales, 404)
 
 **Files:** Create `assets/css/{base,login,legal,error}.css`, `assets/404.html`, `assets/en/404.html`, `assets/favicon.ico` (celui du portfolio) ; Modify pages HTML publiques, `src/pages.rs`, `src/serve.rs`, `assets/js/login.js`.
 
@@ -128,7 +128,7 @@ Textes : titre « GESTION / DES SITES. », italique « en ligne, depuis chez moi
 - [ ] Contrôle dans Chrome à 1440, 768 et 375 px, FR et EN : pas de défilement horizontal, erreur de mot de passe dans la bonne langue, tout au clavier.
 - [ ] Commit.
 
-### Tâche 7 : administration, structure et accueil
+### Task 7: administration, structure et accueil
 
 **Files:** Rewrite `assets/admin.html`, `assets/css/admin.css`, `assets/js/admin/{core,dialogs,main,home,upload}.js`.
 
@@ -139,7 +139,7 @@ Textes : titre « GESTION / DES SITES. », italique « en ligne, depuis chez moi
 - [ ] Contrôle dans Chrome : déposer un dossier crée le site ; un `.zip` aussi ; nom pris → la question est posée ; fichiers en vrac → nom demandé ; aucun site → la carte jaune seule.
 - [ ] Commit.
 
-### Tâche 8 : page d'un site
+### Task 8: page d'un site
 
 **Files:** Rewrite `assets/js/admin/{files,settings}.js` ; Modify `admin.html`, `admin.css`.
 
@@ -147,7 +147,7 @@ Textes : titre « GESTION / DES SITES. », italique « en ligne, depuis chez moi
 - [ ] Contrôle dans Chrome, avec un fichier `été #1 100 %.html` : ouvrir, renommer, chercher « ete », supprimer, annuler ; recharger chaque onglet garde l'onglet ; bouton « retour » du navigateur.
 - [ ] Commit.
 
-### Tâche 9 : statistiques
+### Task 9: statistiques
 
 **Files:** Rewrite `assets/js/admin/stats.js` ; Modify `admin.html`, `admin.css`.
 
@@ -155,7 +155,7 @@ Textes : titre « GESTION / DES SITES. », italique « en ligne, depuis chez moi
 - [ ] Contrôle dans Chrome avec des données d'un an, une période vide et 24 h.
 - [ ] Commit.
 
-### Tâche 10 : éditeur
+### Task 10: éditeur
 
 **Files:** Modify `assets/js/admin/{editor,highlight,core}.js`, `admin.html`, `admin.css`.
 
@@ -163,7 +163,7 @@ Textes : titre « GESTION / DES SITES. », italique « en ligne, depuis chez moi
 - [ ] Contrôle dans Chrome : modifier, aperçu, enregistrer, fermer sans enregistrer ; déconnexion dans un autre onglet puis enregistrement.
 - [ ] Commit.
 
-### Tâche 11 : vue Corbeille
+### Task 11: vue Corbeille
 
 **Files:** Rewrite `assets/js/admin/trash.js` ; Modify `admin.html`, `admin.css`.
 
@@ -171,7 +171,7 @@ Textes : titre « GESTION / DES SITES. », italique « en ligne, depuis chez moi
 - [ ] Contrôle dans Chrome de chaque action, puis à 375 px.
 - [ ] Commit.
 
-### Tâche 12 : vérification finale
+### Task 12: vérification finale
 
 **Files:** Modify `README.md`, `src/tests.rs` ; Delete `assets/app.js`, `assets/app.css`, `assets/lang.js` et tout code devenu inutile.
 

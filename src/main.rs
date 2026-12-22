@@ -12,6 +12,7 @@ mod sites;
 mod stats;
 #[cfg(test)]
 mod tests;
+mod trash;
 mod util;
 
 use std::{net::SocketAddr, path::PathBuf, sync::Arc};
@@ -19,7 +20,7 @@ use std::{net::SocketAddr, path::PathBuf, sync::Arc};
 use axum::{
     Router,
     extract::DefaultBodyLimit,
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
 };
 use tower_http::compression::{
     CompressionLayer,
@@ -48,6 +49,9 @@ pub struct AppState {
     pub stats: stats::Stats,
     pub images: Arc<images::Images>,
     pub drafts: preview::Drafts,
+    pub trash: trash::Trash,
+    /// Tenu pendant chaque modification des sites ou de la corbeille (voir `util::exclusive`).
+    pub changes: tokio::sync::Mutex<()>,
 }
 
 pub type State = Arc<AppState>;
@@ -141,6 +145,8 @@ impl AppState {
             stats: stats::Stats::load(&cfg.data_dir),
             images: Arc::new(images::Images::new(&cfg.data_dir)),
             drafts: preview::Drafts::default(),
+            trash: trash::Trash::load(&cfg.data_dir).map_err(|e| format!("corbeille : {e}"))?,
+            changes: tokio::sync::Mutex::default(),
             texts: cache::TextCache::new(MAX_CACHE),
             cfg,
         }))
@@ -179,6 +185,9 @@ fn app(state: State) -> Router {
             "/sites/{name}/upload",
             post(files::upload).layer(DefaultBodyLimit::max(max_upload)),
         )
+        .route("/trash", get(trash::list).delete(trash::empty))
+        .route("/trash/{id}", delete(trash::delete))
+        .route("/trash/{id}/restore", post(trash::restore))
         .layer(axum::middleware::from_fn(util::admin_headers));
 
     let admin = Router::new()
@@ -245,7 +254,20 @@ async fn run(data_dir: PathBuf) {
         let mut t = tokio::time::interval(std::time::Duration::from_secs(60));
         loop {
             t.tick().await;
-            st.stats.flush().await;
+            let st = st.clone();
+            let _ = tokio::task::spawn_blocking(move || st.stats.flush()).await;
+        }
+    });
+    // Corbeille : ce qui a plus de 30 jours s'efface, au démarrage puis toutes les heures.
+    let st = state.clone();
+    tokio::spawn(async move {
+        let mut t = tokio::time::interval(std::time::Duration::from_secs(3600));
+        loop {
+            t.tick().await;
+            let purged = util::exclusive(&st, |st| Ok(st.trash.purge(util::now()))).await;
+            if let Ok(n @ 1..) = purged {
+                tracing::info!("corbeille : {n} élément(s) de plus de 30 jours effacé(s)");
+            }
         }
     });
 
@@ -256,7 +278,7 @@ async fn run(data_dir: PathBuf) {
     .with_graceful_shutdown(shutdown_signal())
     .await
     .expect("serveur");
-    state.stats.flush().await;
+    state.stats.flush();
 }
 
 /// Arrêt propre sur Ctrl+C ou SIGTERM (`docker stop`).

@@ -13,6 +13,8 @@ use axum::{
 };
 use serde_json::json;
 
+use crate::State;
+
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; \
 connect-src 'self'; frame-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
@@ -25,6 +27,9 @@ impl ApiError {
     }
     pub fn not_found(msg: impl Into<String>) -> Self {
         Self(StatusCode::NOT_FOUND, msg.into())
+    }
+    pub fn conflict(msg: impl Into<String>) -> Self {
+        Self(StatusCode::CONFLICT, msg.into())
     }
     pub fn internal(e: impl std::fmt::Display) -> Self {
         tracing::error!("erreur interne : {e}");
@@ -46,6 +51,13 @@ impl From<std::io::Error> for ApiError {
         match e.kind() {
             std::io::ErrorKind::NotFound => Self::not_found("Fichier ou dossier introuvable"),
             std::io::ErrorKind::AlreadyExists => Self::bad("Existe déjà"),
+            std::io::ErrorKind::NotADirectory => {
+                Self::conflict("Un fichier porte déjà le nom d'un des dossiers")
+            }
+            std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => {
+                tracing::error!("disque plein : {e}");
+                Self(StatusCode::INSUFFICIENT_STORAGE, "Plus de place sur le disque du serveur".into())
+            }
             _ => Self::internal(e),
         }
     }
@@ -72,6 +84,45 @@ pub fn safe_rel(input: &str) -> Option<PathBuf> {
     } else {
         None
     }
+}
+
+/// Chemin d'un fichier ou d'un dossier à l'intérieur d'un site (jamais sa racine).
+pub fn inner_rel(input: &str) -> ApiResult<PathBuf> {
+    safe_rel(input)
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| ApiError::bad("Chemin invalide"))
+}
+
+/// Refuse de suivre un lien symbolique à l'intérieur du site (défense en profondeur).
+pub fn no_symlink(root: &Path, path: &Path) -> ApiResult<()> {
+    let inside = path.ancestors().take_while(|p| *p != root);
+    for p in inside {
+        if std::fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink()) {
+            return Err(ApiError::bad("Lien symbolique refusé"));
+        }
+    }
+    Ok(())
+}
+
+/// Secondes depuis 1970.
+pub fn now() -> u64 {
+    UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs())
+}
+
+/// Exécute une modification jusqu'au bout, même si le navigateur coupe la connexion, et jamais
+/// deux à la fois : aucune ne voit l'état intermédiaire d'une autre.
+pub async fn exclusive<T: Send + 'static>(
+    st: &State,
+    work: impl FnOnce(&State) -> ApiResult<T> + Send + 'static,
+) -> ApiResult<T> {
+    let st = st.clone();
+    tokio::spawn(async move {
+        let _turn = st.changes.lock().await;
+        let me = st.clone();
+        tokio::task::spawn_blocking(move || work(&me)).await.map_err(ApiError::internal)?
+    })
+    .await
+    .map_err(ApiError::internal)?
 }
 
 /// Joint `rel` à `root` après validation.

@@ -19,7 +19,8 @@ use crate::{
     State,
     auth::Admin,
     sites::refresh,
-    util::{ApiError, ApiResult, join_safe, safe_rel},
+    trash::{Batch, Kind},
+    util::{ApiError, ApiResult, exclusive, inner_rel, join_safe, no_symlink, safe_rel},
 };
 
 const MAX_ZIP_ENTRIES: usize = 50_000;
@@ -34,23 +35,6 @@ fn target(root: &Path, rel: &str) -> ApiResult<PathBuf> {
     join_safe(root, rel).ok_or_else(|| ApiError::bad("Chemin invalide"))
 }
 
-/// Refuse de suivre un lien symbolique à l'intérieur du site (défense en profondeur).
-async fn ensure_no_symlink(root: &Path, path: &Path) -> ApiResult<()> {
-    let mut cur = path;
-    while cur != root {
-        if let Ok(m) = tokio::fs::symlink_metadata(cur).await {
-            if m.file_type().is_symlink() {
-                return Err(ApiError::bad("Lien symbolique refusé"));
-            }
-        }
-        cur = match cur.parent() {
-            Some(p) => p,
-            None => break,
-        };
-    }
-    Ok(())
-}
-
 pub async fn list(
     AxState(st): AxState<State>,
     _a: Admin,
@@ -59,7 +43,7 @@ pub async fn list(
 ) -> ApiResult<Json<Value>> {
     let root = st.sites.require(&name)?;
     let dir = target(&root, &q.path)?;
-    ensure_no_symlink(&root, &dir).await?;
+    no_symlink(&root, &dir)?;
     let mut rd = tokio::fs::read_dir(&dir).await?;
     let mut entries = Vec::new();
     while let Some(e) = rd.next_entry().await? {
@@ -100,12 +84,14 @@ pub async fn mkdir(
     AxPath(name): AxPath<String>,
     Json(b): Json<MkdirBody>,
 ) -> ApiResult<Json<Value>> {
-    let root = st.sites.require(&name)?;
-    let rel = safe_rel(&b.path).filter(|p| !p.as_os_str().is_empty());
-    let dir = root.join(rel.ok_or_else(|| ApiError::bad("Nom de dossier invalide"))?);
-    ensure_no_symlink(&root, &dir).await?;
-    tokio::fs::create_dir_all(&dir).await?;
-    Ok(Json(json!({ "ok": true })))
+    exclusive(&st, move |st| {
+        let root = st.sites.require(&name)?;
+        let dir = root.join(inner_rel(&b.path)?);
+        no_symlink(&root, &dir)?;
+        std::fs::create_dir_all(&dir)?;
+        Ok(Json(json!({ "ok": true })))
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -120,47 +106,49 @@ pub async fn rename(
     AxPath(name): AxPath<String>,
     Json(b): Json<RenameBody>,
 ) -> ApiResult<Json<Value>> {
-    let root = st.sites.require(&name)?;
-    let from = safe_rel(&b.from).filter(|p| !p.as_os_str().is_empty());
-    let to = safe_rel(&b.to).filter(|p| !p.as_os_str().is_empty());
-    let (Some(from), Some(to)) = (from, to) else {
-        return Err(ApiError::bad("Chemin invalide"));
-    };
-    if to.starts_with(&from) {
-        return Err(ApiError::bad(
-            "Impossible de déplacer un dossier dans lui-même",
-        ));
-    }
-    let (from, to) = (root.join(from), root.join(to));
-    ensure_no_symlink(&root, &from).await?;
-    ensure_no_symlink(&root, &to).await?;
-    if tokio::fs::try_exists(&to).await.unwrap_or(false) {
-        return Err(ApiError::bad("La destination existe déjà"));
-    }
-    if let Some(p) = to.parent() {
-        tokio::fs::create_dir_all(p).await?;
-    }
-    tokio::fs::rename(&from, &to).await?;
-    Ok(Json(json!({ "ok": true })))
+    exclusive(&st, move |st| {
+        let root = st.sites.require(&name)?;
+        let (from, to) = (inner_rel(&b.from)?, inner_rel(&b.to)?);
+        if to.starts_with(&from) {
+            return Err(ApiError::bad("Impossible de déplacer un dossier dans lui-même"));
+        }
+        let (from, to) = (root.join(from), root.join(to));
+        no_symlink(&root, &from)?;
+        no_symlink(&root, &to)?;
+        if to.exists() {
+            return Err(ApiError::bad("La destination existe déjà"));
+        }
+        if let Some(p) = to.parent() {
+            std::fs::create_dir_all(p)?;
+        }
+        std::fs::rename(&from, &to)?;
+        refresh(st, &name, &to);
+        Ok(Json(json!({ "ok": true })))
+    })
+    .await
 }
 
+/// Le fichier ou le dossier part à la corbeille.
 pub async fn remove(
     AxState(st): AxState<State>,
     _a: Admin,
     AxPath(name): AxPath<String>,
     Query(q): Query<PathQuery>,
 ) -> ApiResult<Json<Value>> {
-    let root = st.sites.require(&name)?;
-    let rel = safe_rel(&q.path).filter(|p| !p.as_os_str().is_empty());
-    let path = root.join(rel.ok_or_else(|| ApiError::bad("Chemin invalide"))?);
-    ensure_no_symlink(&root, &path).await?;
-    let m = tokio::fs::symlink_metadata(&path).await?;
-    if m.is_dir() {
-        tokio::fs::remove_dir_all(&path).await?;
-    } else {
-        tokio::fs::remove_file(&path).await?;
-    }
-    Ok(Json(json!({ "ok": true })))
+    exclusive(&st, move |st| {
+        let root = st.sites.require(&name)?;
+        let rel = inner_rel(&q.path)?;
+        let mut kept = open_trash(st, Kind::Delete, &name, &rel);
+        kept.discard(&root, &rel)?;
+        Ok(Json(json!({ "ok": true, "trash": kept.finish() })))
+    })
+    .await
+}
+
+/// Action de la corbeille pour un fichier ou un dossier de ce site.
+fn open_trash<'a>(st: &'a State, kind: Kind, site: &str, rel: &Path) -> Batch<'a> {
+    let created = st.sites.get(site).map_or(0, |m| m.created);
+    st.trash.open(kind, site, created, &rel.to_string_lossy())
 }
 
 #[derive(Deserialize)]
@@ -189,7 +177,7 @@ pub async fn upload(
     let root = st.sites.require(&name)?;
     let base_rel = safe_rel(&q.path).ok_or_else(|| ApiError::bad("Chemin invalide"))?;
     let base = root.join(&base_rel);
-    ensure_no_symlink(&root, &base).await?;
+    no_symlink(&root, &base)?;
 
     let mut pending_rel: Option<String> = None;
     let mut files = 0usize;
@@ -218,7 +206,7 @@ pub async fn upload(
                     .filter(|p| !p.as_os_str().is_empty())
                     .ok_or_else(|| ApiError::bad(format!("Nom de fichier invalide : {rel_str}")))?;
                 let dest = base.join(&rel);
-                ensure_no_symlink(&root, &dest).await?;
+                no_symlink(&root, &dest)?;
 
                 // Écriture en flux dans un fichier temporaire (jamais tout en mémoire).
                 let tmp = tempfile::Builder::new()
@@ -405,9 +393,8 @@ pub async fn read_content(
     Query(q): Query<PathQuery>,
 ) -> ApiResult<Json<Value>> {
     let root = st.sites.require(&name)?;
-    let rel = safe_rel(&q.path).filter(|p| !p.as_os_str().is_empty());
-    let path = root.join(rel.ok_or_else(|| ApiError::bad("Chemin invalide"))?);
-    ensure_no_symlink(&root, &path).await?;
+    let path = root.join(inner_rel(&q.path)?);
+    no_symlink(&root, &path)?;
     let m = tokio::fs::metadata(&path).await?;
     if !m.is_file() {
         return Err(ApiError::bad("Ce n'est pas un fichier"));
@@ -440,39 +427,37 @@ pub async fn write_content(
     Query(q): Query<WriteQuery>,
     body: String,
 ) -> ApiResult<Json<Value>> {
-    let root = st.sites.require(&name)?;
-    let rel = safe_rel(&q.path).filter(|p| !p.as_os_str().is_empty());
-    let path = root.join(rel.ok_or_else(|| ApiError::bad("Chemin invalide"))?);
-    ensure_no_symlink(&root, &path).await?;
     if body.len() > MAX_EDIT {
         return Err(ApiError::bad("Contenu trop volumineux (5 Mo max.)"));
     }
-    match tokio::fs::metadata(&path).await {
-        Ok(m) if m.is_dir() => return Err(ApiError::bad("Un dossier porte ce nom")),
-        Ok(_) if q.create != 0 => return Err(ApiError::bad("Ce fichier existe déjà")),
-        Err(_) if q.create == 0 => return Err(ApiError::not_found("Fichier introuvable")),
-        _ => {}
-    }
-    if let Some(p) = path.parent() {
-        tokio::fs::create_dir_all(p).await?;
-    }
-    // Écriture atomique : fichier temporaire puis renommage.
-    let tmp = tempfile::Builder::new()
-        .prefix("edit-")
-        .tempfile_in(&st.cfg.tmp_dir)
-        .map_err(ApiError::internal)?
-        .into_temp_path();
-    tokio::fs::write(&tmp, body.as_bytes()).await?;
-    tmp.persist(&path)
-        .map_err(|e| ApiError::internal(e.error))?;
-    if let Some(r) = crate::preview::norm(&q.path) {
-        st.drafts.remove(&name, &r);
-    }
-    refresh(&st, &name, &path);
-    let m = tokio::fs::metadata(&path).await?;
-    Ok(Json(
-        json!({ "ok": true, "size": m.len(), "modified": mtime(&m) }),
-    ))
+    exclusive(&st, move |st| {
+        let root = st.sites.require(&name)?;
+        let rel = inner_rel(&q.path)?;
+        let path = root.join(&rel);
+        no_symlink(&root, &path)?;
+        match std::fs::metadata(&path) {
+            Ok(m) if m.is_dir() => return Err(ApiError::bad("Un dossier porte ce nom")),
+            Ok(_) if q.create != 0 => return Err(ApiError::bad("Ce fichier existe déjà")),
+            Err(_) if q.create == 0 => return Err(ApiError::not_found("Fichier introuvable")),
+            _ => {}
+        }
+        // Écrit à part, puis mis en place d'un coup ; la version d'avant va à la corbeille.
+        let tmp = tempfile::Builder::new()
+            .prefix("edit-")
+            .tempfile_in(&st.cfg.tmp_dir)?
+            .into_temp_path();
+        std::fs::write(&tmp, body.as_bytes())?;
+        let mut kept = open_trash(st, Kind::Edit, &name, &rel);
+        kept.place(&root, &rel, &tmp)?;
+        let kept = kept.finish();
+        if let Some(r) = crate::preview::norm(&q.path) {
+            st.drafts.remove(&name, &r);
+        }
+        refresh(st, &name, &path);
+        let m = std::fs::metadata(&path)?;
+        Ok(Json(json!({ "ok": true, "size": m.len(), "modified": mtime(&m), "trash": kept })))
+    })
+    .await
 }
 
 /// Extensions déjà compressées : stockées telles quelles dans le zip (plus rapide).
@@ -556,7 +541,7 @@ pub async fn download(
     use axum::{body::Body, http::header, response::IntoResponse};
     let root = st.sites.require(&name)?;
     let dir = target(&root, &q.path)?;
-    ensure_no_symlink(&root, &dir).await?;
+    no_symlink(&root, &dir)?;
     if !tokio::fs::metadata(&dir).await?.is_dir() {
         return Err(ApiError::bad("Ce n'est pas un dossier"));
     }

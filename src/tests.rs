@@ -419,15 +419,367 @@ async fn isolation_aussi_sur_le_404_du_site() {
 async fn visites_comptees() {
     let t = T::new().await;
     t.site("essai", &[("index.html", PAGE.as_bytes()), ("a.css", b"p{color:red}")]).await;
-    const UA: (&str, &str) = ("user-agent", "Mozilla/5.0 (X11; Linux x86_64) Firefox/140.0");
-    let etag = t.get("/essai/", &[UA]).await.header("etag");
-    t.get("/essai/index.html", &[UA, ("if-none-match", &etag)]).await;
-    t.get("/essai/a.css", &[UA]).await; // pas une page
-    t.get("/essai/absent.html", &[UA]).await; // n'existe pas
+    let etag = t.get("/essai/", &[FIREFOX]).await.header("etag");
+    t.get("/essai/index.html", &[FIREFOX, ("if-none-match", &etag)]).await;
+    t.get("/essai/a.css", &[FIREFOX]).await; // pas une page
+    t.get("/essai/absent.html", &[FIREFOX]).await; // n'existe pas
     t.get("/essai/", &[("user-agent", "Googlebot/2.1")]).await; // robot
-    t.send("GET", "/essai/", &[UA, ("cookie", &t.cookie)], Payload::default()).await; // administrateur
+    t.send("GET", "/essai/", &[FIREFOX, ("cookie", &t.cookie)], Payload::default()).await; // administrateur
     let s = t.admin("GET", "/_admin/api/sites/essai/stats?days=1", None).await.text();
     assert!(s.contains("\"/\"") && s.contains("Firefox"), "{s}");
     let v: Value = serde_json::from_str(&s).unwrap();
     assert_eq!((v["views"].as_u64(), v["visitors"].as_u64()), (Some(2), Some(1)), "{s}");
+}
+
+/* ---------- Corbeille ---------- */
+
+const TRASH: &str = "/_admin/api/trash";
+
+impl T {
+    /// Entrées de la corbeille, la plus récente d'abord.
+    async fn trash(&self) -> Vec<Value> {
+        let r = self.admin("GET", TRASH, None).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+        r.json()["items"].as_array().unwrap().clone()
+    }
+
+    async fn restore(&self, item: &Value, to: Option<&str>) -> Reply {
+        let uri = format!("{TRASH}/{}/restore", item["id"].as_str().unwrap());
+        self.admin("POST", &uri, Some(json!({ "to": to }))).await
+    }
+
+    /// Supprime un fichier ou un dossier par l'API ; renvoie l'entrée créée dans la corbeille.
+    async fn delete(&self, site: &str, path: &str) -> Value {
+        let enc = percent_encoding::utf8_percent_encode(path, percent_encoding::NON_ALPHANUMERIC);
+        let r = self.admin("DELETE", &format!("/_admin/api/sites/{site}/files?path={enc}"), None).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+        let item = self.trash().await.remove(0);
+        assert_eq!(item["id"], r.json()["trash"]);
+        item
+    }
+
+    async fn save(&self, site: &str, path: &str, text: &str) -> Value {
+        let create = u8::from(!self.path(&format!("sites/{site}/{path}")).exists());
+        let uri = format!("/_admin/api/sites/{site}/content?path={path}&create={create}");
+        let body = Payload { content_type: Some("text/plain".into()), data: text.into() };
+        let r = self.admin_send("PUT", &uri, body).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+        r.json()
+    }
+
+    fn read(&self, rel: &str) -> String {
+        std::fs::read_to_string(self.path(&format!("sites/{rel}"))).unwrap_or_else(|e| panic!("{rel} : {e}"))
+    }
+
+    fn date(&self, rel: &str) -> std::time::SystemTime {
+        std::fs::metadata(self.path(&format!("sites/{rel}"))).unwrap().modified().unwrap()
+    }
+
+    /// Tout ce que contient un dossier des données : chemins, et contenu des fichiers.
+    fn tree(&self, rel: &str) -> Vec<(String, Option<Vec<u8>>)> {
+        let root = self.path(rel);
+        let mut out = Vec::new();
+        crate::util::walk(&root, |p, dir| {
+            let name = p.strip_prefix(&root).unwrap().to_str().unwrap().to_string();
+            out.push((name, (!dir).then(|| std::fs::read(&p).unwrap())));
+        });
+        out.sort();
+        out
+    }
+}
+
+#[tokio::test]
+async fn fichier_supprime_puis_restaure() {
+    let t = T::new().await;
+    t.site("essai", &[("a.html", b"<p>un</p>"), ("b.html", b"deux")]).await;
+    let date = t.date("essai/a.html");
+    let item = t.delete("essai", "a.html").await;
+    assert_eq!(t.get("/essai/a.html", &[]).await.status, StatusCode::NOT_FOUND);
+    for (k, v) in [("kind", json!("delete")), ("site", json!("essai")), ("path", json!("a.html")), ("days_left", json!(30)),
+        ("files", json!(1)), ("bytes", json!(9)), ("dir", json!(false)), ("site_exists", json!(true))] {
+        assert_eq!(item[k], v, "{k}");
+    }
+    let r = t.restore(&item, None).await;
+    assert_eq!((r.status, r.json()["site"].as_str().unwrap()), (StatusCode::OK, "essai"));
+    assert_eq!(t.get("/essai/a.html", &[]).await.text(), "<p>un</p>");
+    assert_eq!(t.date("essai/a.html"), date, "la date d'origine revient aussi");
+    assert!(t.trash().await.is_empty() && t.tree("trash").is_empty());
+}
+
+#[tokio::test]
+async fn dossier_supprime_puis_restaure() {
+    let t = T::new().await;
+    // Accents composés et décomposés (macOS), dièse, pourcent, apostrophe, sous-dossier vide.
+    t.site("essai", &[("photos/été #1 100 %.html", b"1"), ("photos/l'e\u{301}te\u{301}/a.txt", b"2"), ("photos/b.txt", b"3")]).await;
+    std::fs::create_dir(t.path("sites/essai/photos/vide")).unwrap();
+    let before = t.tree("sites/essai");
+    let item = t.delete("essai", "photos").await;
+    assert_eq!((&item["dir"], &item["files"]), (&json!(true), &json!(3)));
+    assert!(t.tree("sites/essai").is_empty());
+    assert_eq!(t.restore(&item, None).await.status, StatusCode::OK);
+    assert_eq!(t.tree("sites/essai"), before);
+    // Un fichier au nom difficile, seul.
+    let item = t.delete("essai", "photos/été #1 100 %.html").await;
+    assert_eq!(t.restore(&item, None).await.status, StatusCode::OK);
+    assert_eq!(t.tree("sites/essai"), before);
+}
+
+#[tokio::test]
+async fn enregistrer_garde_l_ancienne_version() {
+    let t = T::new().await;
+    t.site("essai", &[("css/a.css", b"p{color:red}")]).await;
+    t.save("essai", "css/nouveau.css", "x").await;
+    assert!(t.trash().await.is_empty(), "un nouveau fichier ne remplace rien");
+    let r = t.save("essai", "css/a.css", "p{color:blue}").await;
+    let items = t.trash().await;
+    assert_eq!((items.len(), &items[0]["id"], items[0]["kind"].as_str()), (1, &r["trash"], Some("edit")));
+    assert_eq!(items[0]["path"], "css/a.css");
+    t.restore(&items[0], None).await;
+    assert_eq!(t.read("essai/css/a.css"), "p{color:red}");
+}
+
+#[tokio::test]
+async fn enregistrer_a_l_identique() {
+    let t = T::new().await;
+    t.site("essai", &[("a.css", b"p{color:red}")]).await;
+    let date = t.date("essai/a.css");
+    let r = t.save("essai", "a.css", "p{color:red}").await;
+    assert_eq!(r["trash"], Value::Null);
+    assert_eq!(t.date("essai/a.css"), date, "les visiteurs retéléchargeraient un fichier inchangé");
+    assert!(t.trash().await.is_empty() && t.tree("trash").is_empty() && t.tree("tmp").is_empty());
+}
+
+#[tokio::test]
+async fn restaurer_garde_la_version_actuelle() {
+    let t = T::new().await;
+    t.site("essai", &[("a.html", b"version 1")]).await;
+    let first = t.delete("essai", "a.html").await;
+    t.save("essai", "a.html", "version 2").await;
+    let r = t.restore(&first, None).await.json();
+    assert_eq!(t.read("essai/a.html"), "version 1");
+    let items = t.trash().await;
+    assert_eq!((items.len(), &items[0]["id"], items[0]["kind"].as_str()), (1, &r["trash"], Some("restore")));
+    t.restore(&items[0], None).await; // « Annuler »
+    assert_eq!(t.read("essai/a.html"), "version 2");
+}
+
+const FIREFOX: (&str, &str) = ("user-agent", "Mozilla/5.0 (X11; Linux x86_64) Firefox/140.0");
+
+#[tokio::test]
+async fn site_supprime_puis_restaure() {
+    let t = T::new().await;
+    t.site("essai", &[("accueil.html", b"<p>bonjour</p>"), ("img/a.txt", b"a")]).await;
+    t.admin("PUT", "/_admin/api/sites/essai", Some(json!({ "index": "accueil.html", "minify": false }))).await;
+    t.get("/essai/", &[FIREFOX]).await;
+    let state = async |t: &T| {
+        let sites = t.admin("GET", "/_admin/api/sites", None).await.text();
+        (sites, t.admin("GET", "/_admin/api/sites/essai/stats?days=7", None).await.text(), t.tree("sites"))
+    };
+    let before = state(&t).await;
+    let r = t.admin("DELETE", "/_admin/api/sites/essai", None).await.json();
+    assert_eq!(t.get("/essai/", &[]).await.status, StatusCode::NOT_FOUND);
+    let items = t.trash().await;
+    assert_eq!((&items[0]["id"], items[0]["kind"].as_str(), &items[0]["files"]), (&r["trash"], Some("site"), &json!(2)));
+    // Un redémarrage entre les deux ne change rien.
+    let t = t.restart().await;
+    assert_eq!(t.trash().await, items);
+    assert_eq!(t.restore(&items[0], None).await.json()["site"], "essai");
+    assert_eq!(state(&t).await, before);
+    let t = t.restart().await;
+    assert_eq!(state(&t).await, before, "perdu au redémarrage");
+    assert!(t.trash().await.is_empty());
+}
+
+#[tokio::test]
+async fn site_restaure_sous_un_autre_nom() {
+    let t = T::new().await;
+    t.site("essai", &[("index.html", b"ancien"), ("a.txt", b"a")]).await;
+    t.delete("essai", "a.txt").await;
+    t.admin("DELETE", "/_admin/api/sites/essai", None).await;
+    t.site("essai", &[("index.html", b"nouveau")]).await;
+    let old = t.trash().await.into_iter().find(|i| i["kind"] == "site").unwrap();
+    assert_eq!(t.restore(&old, None).await.status, StatusCode::CONFLICT);
+    assert_eq!(t.restore(&old, Some("essai")).await.status, StatusCode::CONFLICT);
+    assert_eq!(t.restore(&old, Some("../x")).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(t.trash().await.len(), 2, "un refus ne doit rien perdre");
+    let r = t.restore(&old, Some("essai-2")).await;
+    assert_eq!((r.status, r.json()["site"].as_str().unwrap()), (StatusCode::OK, "essai-2"));
+    assert_eq!((t.read("essai/index.html"), t.read("essai-2/index.html")), ("nouveau".into(), "ancien".into()));
+    // Le fichier supprimé de l'ancien site suit son nouveau nom.
+    let file = &t.trash().await[0];
+    assert_eq!(file["site"], "essai-2");
+    t.restore(file, None).await;
+    assert_eq!(t.read("essai-2/a.txt"), "a");
+}
+
+#[tokio::test]
+async fn restaurer_sans_le_site() {
+    let t = T::new().await;
+    t.site("essai", &[("index.html", b"x"), ("a.txt", b"a")]).await;
+    let file = t.delete("essai", "a.txt").await;
+    t.admin("DELETE", "/_admin/api/sites/essai", None).await;
+    let items = t.trash().await;
+    assert_eq!((items.len(), &items[1]["site_exists"]), (2, &json!(false)));
+    let r = t.restore(&file, None).await;
+    assert_eq!(r.status, StatusCode::CONFLICT);
+    assert!(r.text().contains("essai"), "{}", r.text());
+    assert_eq!(t.trash().await.len(), 2);
+    t.restore(&items[0], None).await;
+    assert_eq!(t.restore(&file, None).await.status, StatusCode::OK);
+    assert_eq!(t.read("essai/a.txt"), "a");
+}
+
+#[tokio::test]
+async fn conflit_dossier_a_la_place_du_fichier() {
+    let t = T::new().await;
+    t.site("essai", &[("d/x.html", b"x"), ("d/y.html", b"y"), ("d/z.html", b"z")]).await;
+    let item = t.delete("essai", "d").await;
+    let refused = async |what: &str| {
+        let (sites, trash) = (t.tree("sites"), t.tree("trash"));
+        let r = t.restore(&item, None).await;
+        assert_eq!(r.status, StatusCode::CONFLICT, "{what}");
+        assert_eq!((t.tree("sites"), t.tree("trash")), (sites, trash), "{what} : rien ne doit bouger");
+    };
+    t.write("essai/d/y.html/page.html", "un dossier porte maintenant le nom du fichier");
+    refused("dossier à la place d'un fichier").await;
+    std::fs::remove_dir_all(t.path("sites/essai/d")).unwrap();
+    t.write("essai/d", "un fichier porte maintenant le nom du dossier");
+    refused("fichier à la place d'un dossier").await;
+}
+
+#[tokio::test]
+async fn renommer_un_site_suit() {
+    let t = T::new().await;
+    t.site("essai", &[("a.txt", b"a")]).await;
+    t.delete("essai", "a.txt").await;
+    let r = t.admin("POST", "/_admin/api/sites/essai/rename-site", Some(json!({ "to": "neuf" }))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let t = t.restart().await;
+    let item = &t.trash().await[0];
+    assert_eq!((&item["site"], &item["site_exists"]), (&json!("neuf"), &json!(true)));
+    t.restore(item, None).await;
+    assert_eq!(t.read("neuf/a.txt"), "a");
+}
+
+#[tokio::test]
+async fn purge_apres_30_jours() {
+    const DAY: u64 = 86_400;
+    let t = T::new().await;
+    t.site("essai", &[("a.txt", b"a")]).await;
+    let at = t.delete("essai", "a.txt").await["at"].as_u64().unwrap();
+    assert_eq!(t.st.trash.purge(at + 30 * DAY - 1), 0);
+    assert_eq!(t.trash().await.len(), 1);
+    assert_eq!(t.st.trash.purge(at + 30 * DAY), 1);
+    assert!(t.trash().await.is_empty() && t.tree("trash").is_empty());
+}
+
+#[tokio::test]
+async fn vider() {
+    let t = T::new().await;
+    t.site("essai", &[("a.txt", b"a"), ("b.txt", b"bb"), ("c.txt", b"ccc")]).await;
+    for f in ["a.txt", "b.txt", "c.txt"] {
+        t.delete("essai", f).await;
+    }
+    assert_eq!(t.admin("GET", TRASH, None).await.json()["bytes"], 6);
+    let middle = t.trash().await[1]["id"].as_str().unwrap().to_string();
+    assert_eq!(t.admin("DELETE", &format!("{TRASH}/{middle}"), None).await.status, StatusCode::OK);
+    let paths: Vec<Value> = t.trash().await.iter().map(|i| i["path"].clone()).collect();
+    assert_eq!(paths, ["c.txt", "a.txt"]);
+    assert_eq!(t.admin("DELETE", TRASH, None).await.status, StatusCode::OK);
+    assert!(t.trash().await.is_empty() && t.tree("trash").is_empty());
+}
+
+#[tokio::test]
+async fn actions_rapprochees_dans_l_ordre() {
+    let t = T::new().await;
+    let names: Vec<String> = (0..60).map(|i| format!("{i:02}.txt")).collect();
+    t.site("essai", &names.iter().map(|n| (n.as_str(), n.as_bytes())).collect::<Vec<_>>()).await;
+    let root = t.path("sites/essai");
+    for n in &names {
+        // Bien plus vite que l'API : plusieurs suppressions par milliseconde.
+        let mut kept = t.st.trash.open(crate::trash::Kind::Delete, "essai", 0, n);
+        assert!(kept.discard(&root, n.as_ref()).is_ok());
+        kept.finish().unwrap();
+    }
+    let listed: Vec<Value> = t.trash().await.iter().rev().map(|i| i["path"].clone()).collect();
+    assert_eq!(listed, names);
+}
+
+#[tokio::test]
+async fn identifiant_invalide() {
+    let t = T::new().await;
+    t.site("essai", &[("a.txt", b"a")]).await;
+    for id in ["..", "x", "%2e%2e%2fsites", "..%2fsites%2fessai", "1234567890123-zzzzzz", "1234567890123-abcdef"] {
+        let r = t.admin("POST", &format!("{TRASH}/{id}/restore"), Some(json!({}))).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{id}");
+        assert_eq!(t.admin("DELETE", &format!("{TRASH}/{id}"), None).await.status, StatusCode::NOT_FOUND, "{id}");
+    }
+    assert_eq!(t.read("essai/a.txt"), "a");
+}
+
+#[tokio::test]
+async fn relue_au_demarrage() {
+    let t = T::new().await;
+    t.site("essai", &[("a.txt", b"a"), ("d/b.txt", b"b")]).await;
+    t.delete("essai", "a.txt").await;
+    t.delete("essai", "d").await;
+    let items = t.trash().await;
+    // Restes d'un arrêt brutal : une entrée encore vide, une autre illisible.
+    let (empty, broken) = ("1700000000000-aaaaaa", "1700000000001-bbbbbb");
+    std::fs::create_dir_all(t.path(&format!("trash/{empty}/files"))).unwrap();
+    std::fs::copy(t.path(&format!("trash/{}/item.json", items[0]["id"].as_str().unwrap())), t.path(&format!("trash/{empty}/item.json"))).unwrap();
+    std::fs::create_dir_all(t.path(&format!("trash/{broken}/files"))).unwrap();
+    std::fs::write(t.path(&format!("trash/{broken}/files/x.txt")), "x").unwrap();
+    let t = t.restart().await;
+    assert_eq!(t.trash().await, items);
+    assert!(!t.path(&format!("trash/{empty}")).exists());
+    assert!(t.path(&format!("trash/{broken}/files/x.txt")).exists(), "ne jamais effacer ce qu'on ne comprend pas");
+}
+
+#[tokio::test]
+async fn corbeille_reservee_a_l_admin() {
+    let t = T::new().await;
+    t.site("essai", &[("a.txt", b"a")]).await;
+    let id = t.delete("essai", "a.txt").await["id"].as_str().unwrap().to_string();
+    let one = format!("{TRASH}/{id}");
+    for (method, uri) in [("GET", TRASH.to_string()), ("DELETE", TRASH.to_string()), ("DELETE", one.clone()), ("POST", format!("{one}/restore"))] {
+        let r = t.send(method, &uri, &[], json!({}).into()).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{method} {uri}");
+        if method != "GET" {
+            let r = t.send(method, &uri, &[("cookie", &t.cookie)], json!({}).into()).await;
+            assert_eq!(r.status, StatusCode::FORBIDDEN, "{method} {uri} sans jeton");
+        }
+    }
+    assert_eq!(t.trash().await.len(), 1);
+}
+
+#[tokio::test]
+async fn action_terminee_meme_si_le_navigateur_part() {
+    let t = T::new().await;
+    t.site("essai", &[("index.html", b"x")]).await;
+    // La requête est abandonnée juste après son départ.
+    let gone = futures_util::FutureExt::now_or_never(t.admin("DELETE", "/_admin/api/sites/essai", None));
+    assert!(gone.is_none());
+    for _ in 0..200 {
+        if t.trash().await.len() == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(t.trash().await.len(), 1);
+    assert_eq!(t.admin("GET", "/_admin/api/sites", None).await.text(), "[]");
+    let t = t.restart().await;
+    assert_eq!(t.admin("GET", "/_admin/api/sites", None).await.text(), "[]");
+}
+
+#[tokio::test]
+async fn site_vide_supprime_puis_restaure() {
+    let t = T::new().await;
+    t.site("vide", &[]).await;
+    t.admin("DELETE", "/_admin/api/sites/vide", None).await;
+    let t = t.restart().await;
+    let items = t.trash().await;
+    assert_eq!((items.len(), &items[0]["files"]), (1, &json!(0)));
+    assert_eq!(t.restore(&items[0], None).await.status, StatusCode::OK);
+    assert!(t.path("sites/vide").is_dir() && t.trash().await.is_empty());
 }

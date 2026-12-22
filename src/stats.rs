@@ -153,6 +153,8 @@ struct Inner {
 pub struct Stats {
     inner: Mutex<Inner>,
     file: PathBuf,
+    /// Une seule écriture du fichier à la fois.
+    saving: Mutex<()>,
 }
 
 /// Fuseau horaire des statistiques : variable `TZ` (ex. `Europe/Paris`), sinon celui du système.
@@ -263,6 +265,7 @@ impl Stats {
         Self {
             inner: Mutex::new(inner),
             file,
+            saving: Mutex::default(),
         }
     }
 
@@ -339,21 +342,39 @@ impl Stats {
         }
     }
 
-    /// Sauvegarde sur disque si nécessaire (appelé périodiquement et à l'arrêt).
-    pub async fn flush(&self) {
+    /// Statistiques d'un site, à garder avec lui dans la corbeille.
+    pub fn export(&self, site: &str) -> Value {
+        let g = self.inner.lock().unwrap();
+        g.sites.get(site).and_then(|d| serde_json::to_value(d).ok()).unwrap_or_default()
+    }
+
+    /// Remet les statistiques d'un site restauré.
+    pub fn import(&self, site: &str, days: Value) {
+        if let Ok(days) = serde_json::from_value::<BTreeMap<u32, Day>>(days) {
+            let mut g = self.inner.lock().unwrap();
+            g.sites.insert(site.to_string(), days);
+            g.dirty = true;
+        }
+    }
+
+    /// Sauvegarde sur disque si nécessaire (périodique, à l'arrêt et après une restauration).
+    pub fn flush(&self) {
+        let _turn = self.saving.lock().unwrap();
         let snapshot = {
             let mut g = self.inner.lock().unwrap();
-            if !g.dirty {
+            if !std::mem::take(&mut g.dirty) {
                 return;
             }
-            g.dirty = false;
-            serde_json::to_string(&*g).unwrap_or_default()
+            serde_json::to_vec(&*g)
         };
         let tmp = self.file.with_extension("json.tmp");
-        if tokio::fs::write(&tmp, snapshot).await.is_ok() {
-            if let Err(e) = tokio::fs::rename(&tmp, &self.file).await {
-                tracing::error!("sauvegarde des statistiques : {e}");
-            }
+        let saved = snapshot
+            .map_err(std::io::Error::from)
+            .and_then(|s| std::fs::write(&tmp, s))
+            .and_then(|()| std::fs::rename(&tmp, &self.file));
+        if let Err(e) = saved {
+            tracing::error!("sauvegarde des statistiques : {e}");
+            self.inner.lock().unwrap().dirty = true; // nouvel essai à la prochaine sauvegarde
         }
     }
 }

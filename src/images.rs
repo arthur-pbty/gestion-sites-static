@@ -116,12 +116,12 @@ impl Images {
         });
     }
 
-    pub async fn remove_site(&self, site: &str) {
-        let _ = tokio::fs::remove_dir_all(self.root.join(site)).await;
+    pub fn remove_site(&self, site: &str) {
+        let _ = std::fs::remove_dir_all(self.root.join(site));
     }
 
-    pub async fn rename_site(&self, from: &str, to: &str) {
-        let _ = tokio::fs::rename(self.root.join(from), self.root.join(to)).await;
+    pub fn rename_site(&self, from: &str, to: &str) {
+        let _ = std::fs::rename(self.root.join(from), self.root.join(to));
     }
 }
 

@@ -4,7 +4,6 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{Arc, RwLock},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
@@ -17,7 +16,8 @@ use serde_json::{Value, json};
 use crate::{
     State,
     auth::Admin,
-    util::{ApiError, ApiResult, safe_rel},
+    trash::{Item, Kind},
+    util::{ApiError, ApiResult, exclusive, now, safe_rel},
 };
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -40,8 +40,6 @@ fn yes() -> bool {
 
 pub struct Sites {
     map: RwLock<BTreeMap<String, Arc<SiteMeta>>>,
-    /// Sérialise les écritures de `sites.json`.
-    persist_lock: tokio::sync::Mutex<()>,
     file: PathBuf,
     root: PathBuf,
 }
@@ -59,11 +57,18 @@ pub fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-' || *c == b'_')
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+/// Nom demandé pour un site, ou l'explication de ce qui ne va pas.
+fn site_name(input: &str) -> ApiResult<String> {
+    let name = input.trim().to_ascii_lowercase();
+    if valid_name(&name) {
+        Ok(name)
+    } else if RESERVED.contains(&name.as_str()) {
+        Err(ApiError::bad(format!("Le nom « {name} » est réservé à l'outil")))
+    } else {
+        Err(ApiError::bad(
+            "Nom invalide : lettres minuscules, chiffres, « - » et « _ » uniquement (63 max.)",
+        ))
+    }
 }
 
 fn valid_index(index: &str) -> Option<String> {
@@ -105,11 +110,10 @@ impl Sites {
         }
         let s = Self {
             map: RwLock::new(map),
-            persist_lock: tokio::sync::Mutex::new(()),
             file,
             root: sites_dir.to_path_buf(),
         };
-        s.write_file_sync().map_err(|e| e.to_string())?;
+        s.save().map_err(|e| e.to_string())?;
         Ok(s)
     }
 
@@ -127,18 +131,16 @@ impl Sites {
         serde_json::to_string_pretty(&plain).unwrap()
     }
 
-    fn write_file_sync(&self) -> std::io::Result<()> {
+    /// Enregistre `sites.json` (toujours pendant une modification exclusive).
+    fn save(&self) -> std::io::Result<()> {
         let tmp = self.file.with_extension("json.tmp");
         std::fs::write(&tmp, self.snapshot())?;
         std::fs::rename(tmp, &self.file)
     }
 
-    async fn persist(&self) -> ApiResult<()> {
-        let _g = self.persist_lock.lock().await;
-        let tmp = self.file.with_extension("json.tmp");
-        tokio::fs::write(&tmp, self.snapshot()).await?;
-        tokio::fs::rename(tmp, &self.file).await?;
-        Ok(())
+    /// Ce nom est-il déjà pris, par un site ou par un dossier ?
+    fn taken(&self, name: &str) -> bool {
+        self.get(name).is_some() || self.dir(name).exists()
     }
 
     /// Vérifie qu'un site existe et renvoie son dossier.
@@ -149,6 +151,10 @@ impl Sites {
             Err(ApiError::not_found("Site introuvable"))
         }
     }
+}
+
+fn taken(name: &str) -> ApiError {
+    ApiError::conflict(format!("Un site s'appelle déjà « {name} »"))
 }
 
 /// Prépare en arrière-plan ce que recevront les visiteurs (textes compressés, images WebP),
@@ -191,36 +197,23 @@ pub async fn create(
     _a: Admin,
     Json(b): Json<CreateBody>,
 ) -> ApiResult<Json<Value>> {
-    let name = b.name.trim().to_ascii_lowercase();
-    if !valid_name(&name) {
-        return Err(ApiError::bad(
-            "Nom invalide : lettres minuscules, chiffres, « - » et « _ » uniquement (63 max.)",
-        ));
-    }
+    let name = site_name(&b.name)?;
     let index = match b.index.as_deref().map(str::trim) {
         None | Some("") => "index.html".to_string(),
         Some(i) => valid_index(i).ok_or_else(|| ApiError::bad("Fichier par défaut invalide"))?,
     };
-    let meta = SiteMeta {
-        index,
-        created: now(),
-        minify: true,
-        images: true,
-    };
-    {
-        let mut m = st.sites.map.write().unwrap();
-        if m.contains_key(&name) {
-            return Err(ApiError::bad("Un site porte déjà ce nom"));
+    exclusive(&st, move |st| {
+        if st.sites.taken(&name) {
+            return Err(taken(&name));
         }
-        m.insert(name.clone(), Arc::new(meta.clone()));
-    }
-    if let Err(e) = tokio::fs::create_dir_all(st.sites.dir(&name)).await {
-        st.sites.map.write().unwrap().remove(&name);
-        return Err(e.into());
-    }
-    st.sites.persist().await?;
-    tracing::info!("site créé : {name}");
-    Ok(Json(site_json(&name, &meta)))
+        std::fs::create_dir_all(st.sites.dir(&name))?;
+        let meta = SiteMeta { index, created: now(), minify: true, images: true };
+        st.sites.map.write().unwrap().insert(name.clone(), Arc::new(meta.clone()));
+        st.sites.save()?;
+        tracing::info!("site créé : {name}");
+        Ok(Json(site_json(&name, &meta)))
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -236,30 +229,29 @@ pub async fn update(
     AxPath(name): AxPath<String>,
     Json(b): Json<UpdateBody>,
 ) -> ApiResult<Json<Value>> {
-    st.sites.require(&name)?;
     let index = match &b.index {
-        Some(i) => {
-            Some(valid_index(i).ok_or_else(|| ApiError::bad("Fichier par défaut invalide"))?)
-        }
+        Some(i) => Some(valid_index(i).ok_or_else(|| ApiError::bad("Fichier par défaut invalide"))?),
         None => None,
     };
-    let meta = {
-        let mut m = st.sites.map.write().unwrap();
-        let entry = m
-            .get_mut(&name)
-            .ok_or_else(|| ApiError::not_found("Site introuvable"))?;
-        let meta = SiteMeta {
-            index: index.unwrap_or_else(|| entry.index.clone()),
-            created: entry.created,
-            minify: b.minify.unwrap_or(entry.minify),
-            images: b.images.unwrap_or(entry.images),
+    exclusive(&st, move |st| {
+        st.sites.require(&name)?;
+        let meta = {
+            let mut m = st.sites.map.write().unwrap();
+            let entry = m.get_mut(&name).ok_or_else(|| ApiError::not_found("Site introuvable"))?;
+            let meta = SiteMeta {
+                index: index.unwrap_or_else(|| entry.index.clone()),
+                created: entry.created,
+                minify: b.minify.unwrap_or(entry.minify),
+                images: b.images.unwrap_or(entry.images),
+            };
+            *entry = Arc::new(meta.clone());
+            meta
         };
-        *entry = Arc::new(meta.clone());
-        meta
-    };
-    st.sites.persist().await?;
-    refresh(&st, &name, &st.sites.dir(&name));
-    Ok(Json(site_json(&name, &meta)))
+        st.sites.save()?;
+        refresh(st, &name, &st.sites.dir(&name));
+        Ok(Json(site_json(&name, &meta)))
+    })
+    .await
 }
 
 #[derive(Deserialize)]
@@ -273,61 +265,92 @@ pub async fn rename(
     AxPath(name): AxPath<String>,
     Json(b): Json<RenameBody>,
 ) -> ApiResult<Json<Value>> {
-    st.sites.require(&name)?;
-    let to = b.to.trim().to_ascii_lowercase();
-    if !valid_name(&to) {
-        return Err(ApiError::bad(
-            "Nom invalide : lettres minuscules, chiffres, « - » et « _ » uniquement (63 max.)",
-        ));
-    }
-    if to == name {
-        return Err(ApiError::bad("Le nom est identique"));
-    }
-    let meta = {
-        // Verrou d'écriture tenu pendant le renommage : aucune requête ne voit d'état incohérent.
-        let mut m = st.sites.map.write().unwrap();
-        if m.contains_key(&to) || st.sites.dir(&to).exists() {
-            return Err(ApiError::bad("Un site porte déjà ce nom"));
+    exclusive(&st, move |st| {
+        let dir = st.sites.require(&name)?;
+        let to = site_name(&b.to)?;
+        if to == name {
+            return Err(ApiError::bad("Le nom est identique"));
         }
-        std::fs::rename(st.sites.dir(&name), st.sites.dir(&to))?;
-        let meta = m
-            .remove(&name)
-            .ok_or_else(|| ApiError::not_found("Site introuvable"))?;
-        m.insert(to.clone(), meta.clone());
-        meta
-    };
-    st.texts.forget(&st.sites.dir(&name));
-    st.stats.rename(&name, &to);
-    st.images.rename_site(&name, &to).await;
-    st.drafts.remove_site(&name);
-    st.sites.persist().await?;
-    refresh(&st, &to, &st.sites.dir(&to));
-    tracing::info!("site renommé : {name} → {to}");
-    Ok(Json(site_json(&to, &meta)))
+        if st.sites.taken(&to) {
+            return Err(taken(&to));
+        }
+        let meta = {
+            // Verrou tenu pendant le renommage : aucune visite ne voit d'état intermédiaire.
+            let mut m = st.sites.map.write().unwrap();
+            std::fs::rename(&dir, st.sites.dir(&to))?;
+            let meta = m.remove(&name).ok_or_else(|| ApiError::not_found("Site introuvable"))?;
+            m.insert(to.clone(), meta.clone());
+            meta
+        };
+        st.sites.save()?;
+        st.texts.forget(&dir);
+        st.stats.rename(&name, &to);
+        st.images.rename_site(&name, &to);
+        st.drafts.remove_site(&name);
+        st.trash.rename_site(&name, &to, meta.created)?;
+        refresh(st, &to, &st.sites.dir(&to));
+        tracing::info!("site renommé : {name} → {to}");
+        Ok(Json(site_json(&to, &meta)))
+    })
+    .await
 }
 
+/// Le site part à la corbeille avec ses réglages et ses statistiques.
 pub async fn remove(
     AxState(st): AxState<State>,
     _a: Admin,
     AxPath(name): AxPath<String>,
 ) -> ApiResult<Json<Value>> {
-    let dir = st.sites.require(&name)?;
-    st.sites.map.write().unwrap().remove(&name);
-    st.sites.persist().await?;
-    // Renommage atomique puis suppression : le site disparaît immédiatement.
-    let trash = st.cfg.tmp_dir.join(format!("del-{name}-{}", now()));
-    match tokio::fs::rename(&dir, &trash).await {
-        Ok(()) => {
-            tokio::spawn(async move {
-                let _ = tokio::fs::remove_dir_all(trash).await;
-            });
+    exclusive(&st, move |st| {
+        let dir = st.sites.require(&name)?;
+        let meta = st.sites.get(&name).ok_or_else(|| ApiError::not_found("Site introuvable"))?;
+        let about = json!({ "meta": &*meta, "stats": st.stats.export(&name) });
+        let mut kept = st.trash.open(Kind::Site, &name, meta.created, "");
+        {
+            let mut m = st.sites.map.write().unwrap();
+            if dir.exists() {
+                kept.discard_site(&dir, &about)?;
+            }
+            m.remove(&name);
         }
-        Err(_) => tokio::fs::remove_dir_all(&dir).await?,
+        st.sites.save()?;
+        st.texts.forget(&dir);
+        st.stats.remove(&name);
+        st.images.remove_site(&name);
+        st.drafts.remove_site(&name);
+        tracing::info!("site mis à la corbeille : {name}");
+        Ok(Json(json!({ "ok": true, "trash": kept.finish() })))
+    })
+    .await
+}
+
+/// Remet en ligne un site de la corbeille, sous son nom ou un autre ; renvoie ce nom.
+pub fn restore(st: &State, id: &str, item: &Item, to: Option<String>) -> ApiResult<String> {
+    let name = site_name(to.as_deref().unwrap_or(&item.site))?;
+    if st.sites.taken(&name) {
+        return Err(taken(&name));
     }
-    st.texts.forget(&dir);
-    st.stats.remove(&name);
-    st.images.remove_site(&name).await;
-    st.drafts.remove_site(&name);
-    tracing::info!("site supprimé : {name}");
-    Ok(Json(json!({ "ok": true })))
+    let about = st.trash.about(id);
+    let meta = serde_json::from_value(about["meta"].clone()).unwrap_or(SiteMeta {
+        index: "index.html".into(),
+        created: item.created,
+        minify: true,
+        images: true,
+    });
+    // Le dossier en dernier : après un arrêt brutal, le site est encore entier dans la corbeille.
+    st.stats.import(&name, about["stats"].clone());
+    st.stats.flush();
+    st.sites.map.write().unwrap().insert(name.clone(), Arc::new(meta));
+    let dir = st.sites.dir(&name);
+    if let Err(e) = st.sites.save().and_then(|()| st.trash.restore_site(id, &dir)) {
+        st.sites.map.write().unwrap().remove(&name);
+        st.stats.remove(&name);
+        let _ = st.sites.save();
+        return Err(e.into());
+    }
+    st.trash.delete(id)?;
+    st.trash.rename_site(&item.site, &name, item.created)?;
+    refresh(st, &name, &dir);
+    tracing::info!("site restauré : {name}");
+    Ok(name)
 }

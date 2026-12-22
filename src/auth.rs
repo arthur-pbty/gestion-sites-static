@@ -6,7 +6,7 @@ use std::{
     io::Write,
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -63,8 +63,9 @@ pub struct Auth {
     password_hash: String,
     sessions: Mutex<HashMap<[u8; 32], Session>>,
     attempts: Mutex<HashMap<IpAddr, Attempts>>,
-    /// Limite le nombre de calculs Argon2 simultanés (protection CPU).
-    hash_slots: Semaphore,
+    /// Un seul calcul Argon2 à la fois : protège le processeur et la mémoire, et garantit
+    /// qu'aucun échec n'est encore à noter quand le blocage est vérifié.
+    hash_slot: Arc<Semaphore>,
     /// Hash factice pour garder un temps de réponse constant si l'utilisateur est inconnu.
     dummy_hash: String,
 }
@@ -190,7 +191,7 @@ impl Auth {
             password_hash: f.password_hash,
             sessions: Mutex::new(HashMap::new()),
             attempts: Mutex::new(HashMap::new()),
-            hash_slots: Semaphore::new(2),
+            hash_slot: Arc::new(Semaphore::new(1)),
             dummy_hash: hash_password("dummy-password-for-timing")?,
         })
     }
@@ -395,7 +396,8 @@ pub async fn login(
         return ApiError(StatusCode::FORBIDDEN, "Origine refusée".into()).into_response();
     }
     let ip = client_ip(&headers, &conn, st.cfg.trust_proxy);
-    if let Some(secs) = st.auth.locked_for(ip) {
+    let locked = || {
+        let secs = st.auth.locked_for(ip)?;
         let mut r = ApiError(
             StatusCode::TOO_MANY_REQUESTS,
             format!(
@@ -406,17 +408,27 @@ pub async fn login(
         .into_response();
         r.headers_mut()
             .insert(header::RETRY_AFTER, HeaderValue::from(secs));
+        Some(r)
+    };
+    if let Some(r) = locked() {
         return r;
     }
     if body.username.len() > 128 || body.password.len() > 1024 {
         return ApiError::bad("Identifiants invalides").into_response();
     }
 
-    let Ok(_permit) = st.auth.hash_slots.acquire().await else {
+    let Ok(slot) = st.auth.hash_slot.clone().acquire_owned().await else {
         return ApiError::internal("semaphore").into_response();
     };
+    // Des essais envoyés en même temps ont pu échouer pendant l'attente de la place.
+    if let Some(r) = locked() {
+        return r;
+    }
     let st2 = st.clone();
     let ok = tokio::task::spawn_blocking(move || {
+        // La place est gardée et l'échec noté ici : si le visiteur coupe la connexion,
+        // rien de ce qui suit l'attente du calcul ne s'exécute.
+        let _slot = slot;
         let a = &st2.auth;
         let user_ok: bool = body.username.as_bytes().ct_eq(a.username.as_bytes()).into();
         // Toujours calculer un hash, même si l'identifiant est faux (temps constant).
@@ -432,14 +444,17 @@ pub async fn login(
                     .is_ok()
             })
             .unwrap_or(false);
-        user_ok && pw_ok
+        let ok = user_ok && pw_ok;
+        if !ok {
+            a.record_fail(ip);
+            tracing::warn!("échec de connexion depuis {ip}");
+        }
+        ok
     })
     .await
     .unwrap_or(false);
 
     if !ok {
-        st.auth.record_fail(ip);
-        tracing::warn!("échec de connexion depuis {ip}");
         return ApiError(
             StatusCode::UNAUTHORIZED,
             "Identifiant ou mot de passe incorrect".into(),

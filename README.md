@@ -93,7 +93,7 @@ monsite.fr {
 ## Sécurité
 
 - Mot de passe haché en **Argon2id**, comparaison à temps constant (même si l'identifiant est faux).
-- **Anti-bruteforce** : 5 échecs en 15 min ⇒ IP bloquée 15 min ; calculs Argon2 limités à 2 en parallèle.
+- **Anti-bruteforce** : 5 échecs en 15 min ⇒ IP bloquée 15 min, même si les essais sont envoyés en même temps ou coupés avant la réponse ; un seul calcul Argon2 à la fois.
 - **Sessions côté serveur** : jeton aléatoire 256 bits (seul son SHA-256 est stocké), cookie
   `__Host-sid; HttpOnly; Secure; SameSite=Strict`, expiration après 2 h d'inactivité / 12 h max,
   nouveau jeton à chaque connexion (anti-fixation), déconnexion qui détruit la session.

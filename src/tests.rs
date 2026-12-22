@@ -1,7 +1,7 @@
 //! Essais de bout en bout : de vraies requêtes passées au serveur complet,
 //! sur un dossier de données temporaire.
 
-use std::{io::Read, net::SocketAddr, path::PathBuf};
+use std::{io::Read, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use argon2::{Algorithm, Argon2, Params, Version, password_hash::PasswordHasher};
 use axum::{
@@ -109,6 +109,29 @@ impl T {
         let res = self.app.clone().oneshot(req).await.unwrap();
         let (parts, body) = res.into_parts();
         Reply { status: parts.status, headers: parts.headers, body: to_bytes(body, usize::MAX).await.unwrap() }
+    }
+
+    /// Même serveur, avec un mot de passe aussi long à vérifier qu'en vrai.
+    async fn slow() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let hash = Argon2::default().hash_password(PASSWORD.as_bytes()).unwrap().to_string();
+        let file = json!({ "username": "admin", "password_hash": hash }).to_string();
+        std::fs::write(dir.path().join("admin.json"), file).unwrap();
+        Self::open(dir, |_| {}).await
+    }
+
+    async fn sign_in(&self, password: &str) -> StatusCode {
+        let body = json!({ "username": "admin", "password": password });
+        self.send("POST", "/_admin/login", &[], body.into()).await.status
+    }
+
+    /// Envoie un essai puis coupe la connexion sans attendre la réponse.
+    async fn sign_in_and_hang_up(&self, password: &str) {
+        tokio::select! {
+            biased;
+            _ = self.sign_in(password) => {},
+            () = std::future::ready(()) => {},
+        }
     }
 
     /// Un visiteur, sans session.
@@ -1246,6 +1269,47 @@ async fn erreurs_de_connexion_traduisibles() {
     }
     statuses.dedup();
     assert_eq!(statuses, [401, 429]);
+}
+
+/// Envoyer tous les essais en même temps ne permet pas d'en faire plus.
+#[tokio::test(flavor = "multi_thread")]
+async fn essais_simultanes() {
+    let t = Arc::new(T::new().await);
+    let tries: Vec<_> = (0..20)
+        .map(|_| {
+            let t = t.clone();
+            tokio::spawn(async move { t.sign_in("faux").await })
+        })
+        .collect();
+    let mut wrong = 0;
+    for one in tries {
+        wrong += u32::from(one.await.unwrap() == StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(wrong, 5);
+}
+
+/// Couper la connexion pendant le calcul n'efface pas l'échec.
+#[tokio::test]
+async fn essais_abandonnes() {
+    let t = T::slow().await;
+    for _ in 0..8 {
+        t.sign_in_and_hang_up("faux").await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(t.sign_in(PASSWORD).await, StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// Un calcul abandonné garde sa place jusqu'au bout : sinon, chaque essai coupé en lancerait
+/// un de plus, et leur mémoire (19 Mo chacun) s'additionnerait sans limite.
+#[tokio::test]
+async fn essais_abandonnes_un_par_un() {
+    let t = T::slow().await;
+    for _ in 0..20 {
+        t.sign_in_and_hang_up("faux").await;
+    }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    // Un seul calcul a eu lieu, donc un seul échec : la connexion reste possible.
+    assert_eq!(t.sign_in(PASSWORD).await, StatusCode::OK);
 }
 
 /* ---------- Page d'un site ---------- */

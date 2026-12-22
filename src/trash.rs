@@ -151,6 +151,39 @@ fn same_content(a: &Path, b: &Path) -> io::Result<bool> {
     }
 }
 
+fn clash(rel: &Path, dir: bool) -> ApiError {
+    let what = if dir { "Un dossier" } else { "Un fichier" };
+    ApiError::conflict(format!("{what} porte déjà le nom « {} ». Renommez-le d'abord.", rel.display()))
+}
+
+/// Vérifie avant de toucher à quoi que ce soit que tout pourra être mis en place, `true`
+/// désignant un dossier : ni dossier à la place d'un fichier, ni l'inverse, ni lien symbolique.
+pub fn check<'a>(root: &Path, items: impl Iterator<Item = (&'a Path, bool)>) -> ApiResult<()> {
+    let items: Vec<_> = items.collect();
+    let files: HashSet<&Path> = items.iter().filter(|(_, dir)| !dir).map(|(p, _)| *p).collect();
+    let mut seen = HashSet::new();
+    for (rel, dir) in items {
+        for p in rel.ancestors().take_while(|p| !p.as_os_str().is_empty()) {
+            let want_dir = dir || p != rel;
+            if !seen.insert((p, want_dir)) {
+                break; // ce dossier et ceux au-dessus sont déjà vérifiés
+            }
+            if want_dir && files.contains(p) {
+                return Err(clash(p, false));
+            }
+            if let Ok(m) = fs::symlink_metadata(root.join(p)) {
+                if m.is_symlink() {
+                    return Err(ApiError::bad("Lien symbolique refusé"));
+                }
+                if m.is_dir() != want_dir {
+                    return Err(clash(p, m.is_dir()));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Garde une version sous un second nom. Copie seulement si le disque refuse les liens.
 fn keep_copy(from: &Path, to: &Path) -> io::Result<()> {
     if fs::hard_link(from, to).is_ok() {
@@ -285,17 +318,9 @@ impl Trash {
     pub fn restore_files(&self, id: &str, item: &Item, root: &Path) -> ApiResult<Option<String>> {
         let files = self.files(id);
         let content = tree(&files);
-        for (rel, t) in &content {
-            let dest = root.join(rel);
-            no_symlink(root, &dest)?;
-            let Ok(m) = fs::symlink_metadata(&dest) else { continue };
-            if m.is_dir() != t.is_dir() || t.is_symlink() {
-                let what = if m.is_dir() { "un dossier" } else { "un fichier" };
-                return Err(ApiError::conflict(format!(
-                    "Impossible de restaurer : {what} porte maintenant le nom « {} ». Renommez-le d'abord.",
-                    rel.display()
-                )));
-            }
+        check(root, content.iter().map(|(rel, t)| (rel.as_path(), t.is_dir())))?;
+        if let Some((rel, _)) = content.iter().find(|(p, t)| t.is_symlink() && root.join(p).exists()) {
+            return Err(clash(rel, false));
         }
         let whole = root.join(&item.path);
         if item.kind == Kind::Delete && !whole.exists() {
@@ -361,7 +386,7 @@ impl Batch<'_> {
         no_symlink(root, &dest)?;
         let placed = match fs::symlink_metadata(&dest) {
             Ok(m) if m.is_dir() => {
-                return Err(ApiError::conflict(format!("Un dossier porte déjà ce nom : {}", rel.display())));
+                return Err(clash(rel, true));
             }
             Ok(_) if same_content(&dest, new)? => {
                 fs::remove_file(new)?;

@@ -145,11 +145,12 @@ impl TextCache {
             let mut g = self.inner.lock().unwrap();
             g.clock += 1;
             let now = g.clock;
-            if let Some(s) = g.map.get_mut(path) {
-                if s.minified == minifier.is_some() && s.entry.modified == modified && s.len == len {
-                    s.used = now;
-                    return Some((s.entry.clone(), false));
-                }
+            let same = |s: &&mut Slot| {
+                s.minified == minifier.is_some() && s.entry.modified == modified && s.len == len
+            };
+            if let Some(s) = g.map.get_mut(path).filter(same) {
+                s.used = now;
+                return Some((s.entry.clone(), false));
             }
         }
         let src = tokio::fs::read(path).await.ok()?;

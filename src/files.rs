@@ -1,16 +1,15 @@
 //! Gestion des fichiers d'un site : liste, upload (fichiers, dossiers, zip), dossiers, suppression.
 
 use std::{
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
 };
 
 use axum::{
     Json,
-    extract::{Multipart, Path as AxPath, Query, State as AxState},
+    extract::{Multipart, Path as AxPath, Query, State as AxState, multipart::MultipartError},
 };
-use futures_util::TryStreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
@@ -19,7 +18,7 @@ use crate::{
     State,
     auth::Admin,
     sites::refresh,
-    trash::{Batch, Kind},
+    trash::{self, Batch, Kind, Placed},
     util::{ApiError, ApiResult, exclusive, inner_rel, join_safe, no_symlink, safe_rel},
 };
 
@@ -159,14 +158,26 @@ pub struct UploadQuery {
     /// Décompresser automatiquement les fichiers .zip (1 par défaut).
     #[serde(default = "yes")]
     unzip: u8,
+    /// Entrée de la corbeille ouverte par l'envoi précédent d'un même import.
+    trash: Option<String>,
 }
 
 fn yes() -> u8 {
     1
 }
 
-/// Upload multipart. Chaque fichier peut être précédé d'un champ texte `rel`
-/// contenant son chemin relatif (pour l'envoi de dossiers complets).
+/// Ce qui a été reçu, encore à part : place dans le site et fichier temporaire.
+#[derive(Default)]
+struct Import {
+    files: Vec<(PathBuf, PathBuf)>,
+    dirs: Vec<PathBuf>,
+}
+
+/// Import de fichiers, dossiers ou archives .zip. Chaque fichier peut être précédé d'un champ
+/// texte `rel` contenant son chemin relatif (pour l'envoi de dossiers complets).
+///
+/// Tout est reçu et décompressé à part, puis mis en place d'un coup : une connexion coupée ou
+/// une archive abîmée ne change rien au site.
 pub async fn upload(
     AxState(st): AxState<State>,
     _a: Admin,
@@ -174,102 +185,99 @@ pub async fn upload(
     Query(q): Query<UploadQuery>,
     mut mp: Multipart,
 ) -> ApiResult<Json<Value>> {
-    let root = st.sites.require(&name)?;
-    let base_rel = safe_rel(&q.path).ok_or_else(|| ApiError::bad("Chemin invalide"))?;
-    let base = root.join(&base_rel);
-    no_symlink(&root, &base)?;
+    st.sites.require(&name)?;
+    let base = safe_rel(&q.path).ok_or_else(|| ApiError::bad("Chemin invalide"))?;
+    let broken = |e: MultipartError| ApiError::bad(format!("Envoi interrompu : {e}"));
 
+    let mut tmp = tempfile::Builder::new().prefix("up-").tempdir_in(&st.cfg.tmp_dir)?;
+    let mut import = Import::default();
+    let mut room = st.cfg.max_unzip;
+    let (mut sent, mut extracted) = (0usize, 0usize);
     let mut pending_rel: Option<String> = None;
-    let mut files = 0usize;
-    let mut extracted = 0usize;
-
-    while let Some(field) = mp
-        .next_field()
-        .await
-        .map_err(|e| ApiError::bad(e.to_string()))?
-    {
+    while let Some(mut field) = mp.next_field().await.map_err(broken)? {
         match field.name() {
-            Some("rel") => {
-                pending_rel = Some(
-                    field
-                        .text()
-                        .await
-                        .map_err(|e| ApiError::bad(e.to_string()))?,
-                );
-            }
+            Some("rel") => pending_rel = Some(field.text().await.map_err(broken)?),
             Some("file") => {
-                let rel_str = pending_rel
+                let given = pending_rel
                     .take()
                     .or_else(|| field.file_name().map(str::to_string))
                     .ok_or_else(|| ApiError::bad("Nom de fichier manquant"))?;
-                let rel = safe_rel(&rel_str)
+                let place = safe_rel(&given)
                     .filter(|p| !p.as_os_str().is_empty())
-                    .ok_or_else(|| ApiError::bad(format!("Nom de fichier invalide : {rel_str}")))?;
-                let dest = base.join(&rel);
-                no_symlink(&root, &dest)?;
-
-                // Écriture en flux dans un fichier temporaire (jamais tout en mémoire).
-                let tmp = tempfile::Builder::new()
-                    .prefix("up-")
-                    .tempfile_in(&st.cfg.tmp_dir)
-                    .map_err(ApiError::internal)?
-                    .into_temp_path();
-                let mut out = tokio::fs::File::create(&tmp).await?;
-                let mut stream = field;
-                while let Some(chunk) = stream
-                    .try_next()
-                    .await
-                    .map_err(|e| ApiError::bad(e.to_string()))?
-                {
+                    .map(|rel| base.join(rel))
+                    .ok_or_else(|| ApiError::bad(format!("Nom de fichier invalide : {given}")))?;
+                // Écrit au fil de la réception, jamais tout en mémoire.
+                let part = tmp.path().join(sent.to_string());
+                let mut out = tokio::fs::File::create(&part).await?;
+                while let Some(chunk) = field.chunk().await.map_err(broken)? {
                     out.write_all(&chunk).await?;
                 }
                 out.flush().await?;
                 drop(out);
-
-                let is_zip = rel
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
-                if q.unzip != 0 && is_zip {
-                    let dest_dir = dest.parent().unwrap_or(&base).to_path_buf();
-                    let max = st.cfg.max_unzip;
-                    let tmp_path = tmp.to_path_buf();
-                    let n =
-                        tokio::task::spawn_blocking(move || extract_zip(&tmp_path, &dest_dir, max))
-                            .await
-                            .map_err(ApiError::internal)??;
+                if q.unzip != 0 && place.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
+                    // Le dossier temporaire suit la décompression : il est nettoyé dans tous les cas.
+                    let n;
+                    (tmp, import, room, n) = tokio::task::spawn_blocking(move || {
+                        let into = part.with_extension("zip");
+                        let parent = place.parent().unwrap_or(Path::new(""));
+                        let n = extract_zip(&part, &into, parent, &mut import, &mut room)?;
+                        std::fs::remove_file(&part)?;
+                        ApiResult::Ok((tmp, import, room, n))
+                    })
+                    .await
+                    .map_err(ApiError::internal)??;
                     extracted += n;
-                    drop(tmp); // supprime le zip temporaire
                 } else {
-                    if let Some(p) = dest.parent() {
-                        tokio::fs::create_dir_all(p).await?;
-                    }
-                    if tokio::fs::metadata(&dest).await.is_ok_and(|m| m.is_dir()) {
-                        return Err(ApiError::bad(format!(
-                            "Un dossier porte déjà ce nom : {rel_str}"
-                        )));
-                    }
-                    // Remplacement atomique (même système de fichiers que data/).
-                    tmp.persist(&dest)
-                        .map_err(|e| ApiError::internal(e.error))?;
+                    import.files.push((place, part));
                 }
-                files += 1;
+                sent += 1;
             }
             _ => {} // champ inconnu : ignoré
         }
     }
-    refresh(&st, &name, &base);
-    Ok(Json(
-        json!({ "ok": true, "files": files, "extracted": extracted }),
-    ))
+
+    exclusive(&st, move |st| {
+        let _tmp = tmp; // effacé à la fin, quoi qu'il arrive
+        let root = st.sites.require(&name)?;
+        let files = import.files.iter().map(|(place, _)| (place.as_path(), false));
+        trash::check(&root, files.chain(import.dirs.iter().map(|d| (d.as_path(), true))))?;
+        let mut kept = q
+            .trash
+            .and_then(|id| st.trash.resume(&id, &name))
+            .unwrap_or_else(|| open_trash(st, Kind::Replace, &name, &base));
+        let (mut replaced, mut unchanged) = (0, 0);
+        for d in &import.dirs {
+            std::fs::create_dir_all(root.join(d))?;
+        }
+        for (place, file) in &import.files {
+            match kept.place(&root, place, file)? {
+                Placed::Replaced => replaced += 1,
+                Placed::Same => unchanged += 1,
+                Placed::New => {}
+            }
+        }
+        refresh(st, &name, &root.join(&base));
+        Ok(Json(json!({
+            "ok": true, "files": sent, "extracted": extracted,
+            "replaced": replaced, "unchanged": unchanged, "trash": kept.finish(),
+        })))
+    })
+    .await
 }
 
-/// Décompresse une archive en toute sécurité :
+/// Décompresse une archive dans `into` et ajoute son contenu à l'import, sous `parent` :
 /// - chemins assainis (pas de `..`, pas de chemin absolu : « zip slip »),
 /// - liens symboliques ignorés,
-/// - taille décompressée réelle limitée (« zip bomb »),
+/// - taille décompressée réelle limitée à `room` (« zip bomb »),
 /// - si toute l'archive est dans un unique dossier racine, celui-ci est retiré.
-fn extract_zip(zip_path: &Path, dest: &Path, max_total: u64) -> ApiResult<usize> {
-    let f = std::fs::File::open(zip_path)?;
+fn extract_zip(
+    archive: &Path,
+    into: &Path,
+    parent: &Path,
+    import: &mut Import,
+    room: &mut u64,
+) -> ApiResult<usize> {
+    let f = std::fs::File::open(archive)?;
     let mut ar = zip::ZipArchive::new(std::io::BufReader::new(f))
         .map_err(|e| ApiError::bad(format!("Archive zip invalide : {e}")))?;
     if ar.len() > MAX_ZIP_ENTRIES {
@@ -279,30 +287,21 @@ fn extract_zip(zip_path: &Path, dest: &Path, max_total: u64) -> ApiResult<usize>
     // Collecte des chemins valides.
     let mut items: Vec<(usize, PathBuf, bool)> = Vec::with_capacity(ar.len());
     for i in 0..ar.len() {
-        let e = ar
-            .by_index_raw(i)
-            .map_err(|e| ApiError::bad(e.to_string()))?;
+        let e = ar.by_index_raw(i).map_err(|e| ApiError::bad(e.to_string()))?;
         if e.is_symlink() {
             continue;
         }
-        let Some(name) = e.enclosed_name() else {
-            continue;
-        };
-        let Some(rel) = name.to_str().and_then(safe_rel) else {
+        let Some(rel) = e.enclosed_name().and_then(|n| n.to_str().and_then(safe_rel)) else {
             continue;
         };
         let first = rel.components().next().map(|c| c.as_os_str().to_owned());
         let fname = rel.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if first.as_deref() == Some("__MACOSX".as_ref())
+        let junk = first.as_deref() == Some("__MACOSX".as_ref())
             || fname == ".DS_Store"
-            || fname == "Thumbs.db"
-        {
-            continue;
+            || fname == "Thumbs.db";
+        if !junk && !rel.as_os_str().is_empty() {
+            items.push((i, rel, e.is_dir()));
         }
-        if rel.as_os_str().is_empty() {
-            continue;
-        }
-        items.push((i, rel, e.is_dir()));
     }
 
     // Dossier racine commun unique ? (ex. « monsite/index.html », « monsite/css/... »)
@@ -310,17 +309,12 @@ fn extract_zip(zip_path: &Path, dest: &Path, max_total: u64) -> ApiResult<usize>
         let mut roots = items.iter().map(|(_, p, _)| p.components().next());
         let first = roots.next().flatten();
         let all_same = first.is_some() && roots.all(|r| r == first);
-        let has_nested = items
-            .iter()
-            .any(|(_, p, d)| !*d && p.components().count() > 1);
-        let root_is_file = items
-            .iter()
-            .any(|(_, p, d)| !*d && p.components().count() == 1);
+        let has_nested = items.iter().any(|(_, p, d)| !*d && p.components().count() > 1);
+        let root_is_file = items.iter().any(|(_, p, d)| !*d && p.components().count() == 1);
         (all_same && has_nested && !root_is_file).then(|| PathBuf::from(first.unwrap().as_os_str()))
     };
 
-    std::fs::create_dir_all(dest)?;
-    let mut total: u64 = 0;
+    std::fs::create_dir_all(into)?;
     let mut count = 0usize;
     let mut buf = vec![0u8; 256 * 1024];
     for (i, rel, is_dir) in items {
@@ -331,45 +325,27 @@ fn extract_zip(zip_path: &Path, dest: &Path, max_total: u64) -> ApiResult<usize>
         if rel.as_os_str().is_empty() {
             continue;
         }
-        let out_path = dest.join(&rel);
         if is_dir {
-            std::fs::create_dir_all(&out_path)?;
-            continue;
-        }
-        if let Some(p) = out_path.parent() {
-            std::fs::create_dir_all(p)?;
-        }
-        if out_path.is_dir() {
+            import.dirs.push(parent.join(rel));
             continue;
         }
         let mut entry = ar.by_index(i).map_err(|e| ApiError::bad(e.to_string()))?;
-        let tmp = out_path.with_file_name(format!(
-            ".{}.part",
-            out_path.file_name().and_then(|n| n.to_str()).unwrap_or("f")
-        ));
-        let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
+        let part = into.join(i.to_string());
+        let mut out = std::fs::File::create(&part)?;
         loop {
-            let n = match entry.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e) => {
-                    let _ = std::fs::remove_file(&tmp);
-                    return Err(ApiError::bad(format!("Archive corrompue : {e}")));
-                }
-            };
-            total += n as u64;
-            if total > max_total {
-                drop(out);
-                let _ = std::fs::remove_file(&tmp);
-                return Err(ApiError::bad(
-                    "Archive trop volumineuse une fois décompressée",
-                ));
+            // Une erreur de lecture vient de l'archive ; une erreur d'écriture, du disque.
+            let n = entry
+                .read(&mut buf)
+                .map_err(|e| ApiError::bad(format!("Archive corrompue : {e}")))?;
+            if n == 0 {
+                break;
             }
-            std::io::Write::write_all(&mut out, &buf[..n])?;
+            *room = room.checked_sub(n as u64).ok_or_else(|| {
+                ApiError::bad("Archive trop volumineuse une fois décompressée")
+            })?;
+            out.write_all(&buf[..n])?;
         }
-        std::io::Write::flush(&mut out)?;
-        drop(out);
-        std::fs::rename(&tmp, &out_path)?;
+        import.files.push((parent.join(rel), part));
         count += 1;
     }
     Ok(count)

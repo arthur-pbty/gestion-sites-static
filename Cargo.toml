@@ -22,7 +22,6 @@ tracing-subscriber = "0.3.23"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64"] }
 rand = "0.10.4"
 tokio-util = { version = "0.7.20", features = ["io"] }
-futures-util = { version = "0.3", default-features = false }
 tower = { version = "0.5", features = ["util"] }
 minify-html = "0.18.1"
 lightningcss = "=1.0.0-alpha.72"
@@ -38,6 +37,7 @@ webp = { version = "0.3.1", default-features = false }
 
 [dev-dependencies]
 flate2 = "1.1.11"
+futures-util = { version = "0.3", default-features = false }
 
 # Compression et hachage optimisés même en développement : sans cela, les essais traînent.
 [profile.dev.package.argon2]

@@ -783,3 +783,189 @@ async fn site_vide_supprime_puis_restaure() {
     assert_eq!(t.restore(&items[0], None).await.status, StatusCode::OK);
     assert!(t.path("sites/vide").is_dir() && t.trash().await.is_empty());
 }
+
+/* ---------- Import ---------- */
+
+/// Envoi de fichiers comme le fait la page : un champ `rel` (son chemin) avant chaque fichier.
+fn multipart(files: &[(&str, &[u8])]) -> Payload {
+    let mut data = Vec::new();
+    for (rel, content) in files {
+        data.extend(format!("--XX\r\nContent-Disposition: form-data; name=\"rel\"\r\n\r\n{rel}\r\n").bytes());
+        data.extend(b"--XX\r\nContent-Disposition: form-data; name=\"file\"; filename=\"f\"\r\n\r\n");
+        data.extend(*content);
+        data.extend(b"\r\n");
+    }
+    data.extend(b"--XX--\r\n");
+    Payload { content_type: Some("multipart/form-data; boundary=XX".into()), data }
+}
+
+/// Archive `.zip` ; un nom terminé par `/` est un dossier.
+fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (name, content) in files {
+        if name.ends_with('/') {
+            z.add_directory(*name, opts).unwrap();
+        } else {
+            z.start_file(*name, opts).unwrap();
+            std::io::Write::write_all(&mut z, content).unwrap();
+        }
+    }
+    z.finish().unwrap().into_inner()
+}
+
+impl T {
+    async fn upload(&self, site: &str, query: &str, files: &[(&str, &[u8])]) -> Reply {
+        let uri = format!("/_admin/api/sites/{site}/upload?{query}");
+        self.admin_send("POST", &uri, multipart(files)).await
+    }
+
+    /// Vérifie qu'un envoi est refusé et que rien n'a bougé.
+    async fn refused(&self, status: StatusCode, send: impl Future<Output = Reply>) -> String {
+        let before = (self.tree("sites"), self.tree("trash"));
+        let r = send.await;
+        assert_eq!(r.status, status, "{}", r.text());
+        assert_eq!((self.tree("sites"), self.tree("trash")), before, "le site a changé");
+        assert!(self.tree("tmp").is_empty(), "restes dans tmp : {:?}", self.tree("tmp"));
+        r.text()
+    }
+}
+
+#[tokio::test]
+async fn reimport_identique() {
+    let t = T::new().await;
+    let files: [(&str, &[u8]); 3] = [("index.html", b"<p>1</p>"), ("css/a.css", b"p{}"), ("été #1.txt", b"2")];
+    t.site("essai", &[]).await;
+    let r = t.upload("essai", "", &files).await.json();
+    assert_eq!(r, json!({ "ok": true, "files": 3, "extracted": 0, "replaced": 0, "unchanged": 0, "trash": null }));
+    let dates = files.map(|(n, _)| t.date(&format!("essai/{n}")));
+    let r = t.upload("essai", "", &files).await.json();
+    assert_eq!(r, json!({ "ok": true, "files": 3, "extracted": 0, "replaced": 0, "unchanged": 3, "trash": null }));
+    // Même contenu dans un zip.
+    let r = t.upload("essai", "", &[("site.zip", &zip(&files))]).await.json();
+    assert_eq!(r, json!({ "ok": true, "files": 1, "extracted": 3, "replaced": 0, "unchanged": 3, "trash": null }));
+    assert_eq!(files.map(|(n, _)| t.date(&format!("essai/{n}"))), dates);
+    assert!(t.tree("trash").is_empty() && t.tree("tmp").is_empty());
+}
+
+#[tokio::test]
+async fn import_garde_les_versions_remplacees() {
+    let t = T::new().await;
+    t.site("essai", &[("a.txt", b"a1"), ("d/b.txt", b"b1"), ("c.txt", b"c1")]).await;
+    let before = t.tree("sites/essai");
+    let r = t.upload("essai", "", &[("a.txt", b"a2"), ("d/b.txt", b"b2"), ("c.txt", b"c1"), ("neuf.txt", b"n")]).await.json();
+    assert_eq!((&r["replaced"], &r["unchanged"]), (&json!(2), &json!(1)));
+    let items = t.trash().await;
+    assert_eq!((items.len(), &items[0]["id"], &items[0]["kind"], &items[0]["files"]), (1, &r["trash"], &json!("replace"), &json!(2)));
+    assert_eq!(items[0]["names"], json!(["a.txt", "d/b.txt"]));
+    t.restore(&items[0], None).await;
+    std::fs::remove_file(t.path("sites/essai/neuf.txt")).unwrap();
+    assert_eq!(t.tree("sites/essai"), before);
+}
+
+#[tokio::test]
+async fn zip_abime_ne_change_rien() {
+    let t = T::new().await;
+    t.site("essai", &[("a.txt", b"a1")]).await;
+    let mut z = zip(&[("a.txt", b"a2"), ("b.txt", b"contenu bien reconnaissable")]);
+    let at = z.windows(4).position(|w| w == b"bien").unwrap();
+    z[at] ^= 0xff; // le second fichier ne correspond plus à sa somme de contrôle
+    t.refused(StatusCode::BAD_REQUEST, t.upload("essai", "", &[("x.zip", &z)])).await;
+    t.refused(StatusCode::BAD_REQUEST, t.upload("essai", "", &[("a.txt", b"a2"), ("x.zip", b"pas un zip")])).await;
+}
+
+#[tokio::test]
+async fn zip_trop_gros_ne_change_rien() {
+    let t = T::with(|c| c.max_unzip = 1000).await;
+    t.site("essai", &[("a.txt", b"a1")]).await;
+    let (half, more) = ([b'x'; 500], [b'y'; 600]);
+    t.refused(StatusCode::BAD_REQUEST, t.upload("essai", "", &[("x.zip", &zip(&[("a.txt", &half), ("b.txt", &more)]))])).await;
+    // La limite vaut pour tout l'envoi, pas pour chaque archive.
+    let (x, y) = (zip(&[("a.txt", &half)]), zip(&[("b.txt", &more)]));
+    t.refused(StatusCode::BAD_REQUEST, t.upload("essai", "", &[("x.zip", &x), ("y.zip", &y)])).await;
+    assert_eq!(t.upload("essai", "", &[("x.zip", &x)]).await.status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn import_interrompu_ne_change_rien() {
+    let t = T::new().await;
+    t.site("essai", &[("a.txt", b"a1")]).await;
+    let mut body = multipart(&[("a.txt", b"a2"), ("b.txt", b"0123456789")]);
+    body.data.truncate(body.data.len() - 14); // connexion coupée au milieu du second fichier
+    t.refused(StatusCode::BAD_REQUEST, t.admin_send("POST", "/_admin/api/sites/essai/upload", body)).await;
+}
+
+#[tokio::test]
+async fn import_en_conflit_ne_change_rien() {
+    let t = T::new().await;
+    t.site("essai", &[("a.txt", b"a1"), ("d/x.txt", b"x")]).await;
+    let why = t.refused(StatusCode::CONFLICT, t.upload("essai", "", &[("a.txt", b"a2"), ("d", b"fichier")])).await;
+    assert!(why.contains("« d »"), "{why}");
+    let why = t.refused(StatusCode::CONFLICT, t.upload("essai", "", &[("b.txt", b"b"), ("a.txt/c.txt", b"c")])).await;
+    assert!(why.contains("« a.txt »"), "{why}");
+    t.refused(StatusCode::CONFLICT, t.upload("essai", "", &[("n", b"fichier"), ("n/x.txt", b"dossier")])).await;
+    t.refused(StatusCode::BAD_REQUEST, t.upload("essai", "", &[("b.txt", b"b"), ("../dehors.txt", b"c")])).await;
+}
+
+#[tokio::test]
+async fn plusieurs_envois_une_seule_entree() {
+    let t = T::new().await;
+    t.site("essai", &[("a.txt", b"a1"), ("b.txt", b"b1"), ("c.txt", b"c1")]).await;
+    let first = t.upload("essai", "", &[("a.txt", b"a2")]).await.json();
+    let query = format!("trash={}", first["trash"].as_str().unwrap());
+    assert_eq!(t.upload("essai", &query, &[("neuf.txt", b"n")]).await.json()["trash"], first["trash"]);
+    assert_eq!(t.upload("essai", &query, &[("b.txt", b"b2")]).await.json()["trash"], first["trash"]);
+    let items = t.trash().await;
+    assert_eq!((items.len(), &items[0]["files"]), (1, &json!(2)));
+    // Un identifiant inconnu, ou celui d'un autre site, ouvre simplement une nouvelle entrée.
+    t.site("autre", &[("a.txt", b"a1")]).await;
+    let r = t.upload("autre", &query, &[("a.txt", b"a2")]).await.json();
+    assert!(r["trash"].is_string() && r["trash"] != first["trash"]);
+    let r = t.upload("essai", "trash=../../x", &[("c.txt", b"c2")]).await.json();
+    assert!(r["trash"].is_string() && r["trash"] != first["trash"]);
+}
+
+#[tokio::test]
+async fn meme_fichier_deux_fois() {
+    let t = T::new().await;
+    t.site("essai", &[("a.txt", b"avant")]).await;
+    let r = t.upload("essai", "", &[("a.txt", b"un"), ("a.txt", b"deux"), ("n.txt", b"un"), ("n.txt", b"deux")]).await.json();
+    let query = format!("trash={}", r["trash"].as_str().unwrap());
+    t.upload("essai", &query, &[("a.txt", b"trois")]).await;
+    assert_eq!((t.read("essai/a.txt"), t.read("essai/n.txt")), ("trois".into(), "deux".into()));
+    let items = t.trash().await;
+    assert_eq!((items.len(), &items[0]["files"]), (1, &json!(1)), "seule la version d'avant l'import compte");
+    t.restore(&items[0], None).await;
+    assert_eq!(t.read("essai/a.txt"), "avant");
+}
+
+#[tokio::test]
+async fn zip_sans_dossier_englobant() {
+    let t = T::new().await;
+    t.site("essai", &[]).await;
+    let z = zip(&[("mon site/index.html", b"i"), ("mon site/css/a.css", b"c"), ("mon site/vide/", b""),
+        ("mon site/.DS_Store", b"x"), ("__MACOSX/mon site/._index.html", b"x")]);
+    t.upload("essai", "", &[("mon site.zip", &z)]).await;
+    let names: Vec<String> = t.tree("sites/essai").into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names, ["css", "css/a.css", "index.html", "vide"]);
+    // Dans un sous-dossier, et sans dossier englobant à retirer.
+    let r = t.upload("essai", "path=img", &[("lot/x.zip", &zip(&[("1.txt", b"1"), ("s/2.txt", b"2")]))]).await.json();
+    assert_eq!(r["extracted"], 2);
+    assert_eq!((t.read("essai/img/lot/1.txt"), t.read("essai/img/lot/s/2.txt")), ("1".into(), "2".into()));
+    // Option désactivée : l'archive reste une archive.
+    t.upload("essai", "unzip=0", &[("x.zip", &z)]).await;
+    assert_eq!(std::fs::read(t.path("sites/essai/x.zip")).unwrap(), z);
+}
+
+#[tokio::test]
+async fn zip_malveillant() {
+    let t = T::new().await;
+    t.site("essai", &[]).await;
+    let z = zip(&[("../../dehors.txt", b"x"), ("/racine.txt", b"x"), ("ok/../../../dehors2.txt", b"x"), ("bon.txt", b"b")]);
+    t.upload("essai", "", &[("x.zip", &z)]).await;
+    let outside: Vec<String> = t.tree("").into_iter().map(|(n, _)| n)
+        .filter(|n| n.contains("dehors") || (n.contains("racine") && !n.starts_with("sites/essai/")))
+        .collect();
+    assert!(outside.is_empty(), "{outside:?}");
+    assert_eq!(t.read("essai/bon.txt"), "b");
+}

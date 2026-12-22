@@ -5,8 +5,10 @@ mod compress;
 mod files;
 mod images;
 mod minify;
+mod overview;
 mod pages;
 mod preview;
+mod search;
 mod serve;
 mod sites;
 mod stats;
@@ -158,10 +160,12 @@ fn app(state: State) -> Router {
     let max_upload = state.cfg.max_upload;
     let api = Router::new()
         .route("/me", get(auth::me))
+        .route("/overview", get(overview::get))
         .route("/sites", get(sites::list).post(sites::create))
         .route("/sites/{name}", put(sites::update).delete(sites::remove))
         .route("/sites/{name}/rename-site", post(sites::rename))
         .route("/sites/{name}/stats", get(stats::get))
+        .route("/sites/{name}/search", get(search::search))
         .route("/sites/{name}/download", get(files::download))
         .route(
             "/sites/{name}/draft",

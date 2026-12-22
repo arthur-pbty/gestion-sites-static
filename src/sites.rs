@@ -121,6 +121,11 @@ impl Sites {
         self.map.read().unwrap().get(name).cloned()
     }
 
+    /// Tous les sites, par ordre alphabétique.
+    pub fn all(&self) -> Vec<(String, Arc<SiteMeta>)> {
+        self.map.read().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+
     pub fn dir(&self, name: &str) -> PathBuf {
         self.root.join(name)
     }
@@ -169,9 +174,8 @@ pub fn refresh(st: &State, name: &str, changed: &Path) {
 
 /// Même préparation pour tous les sites, au démarrage.
 pub fn refresh_all(st: &State) {
-    let names: Vec<String> = st.sites.map.read().unwrap().keys().cloned().collect();
-    for n in names {
-        refresh(st, &n, &st.sites.dir(&n));
+    for (name, _) in st.sites.all() {
+        refresh(st, &name, &st.sites.dir(&name));
     }
 }
 

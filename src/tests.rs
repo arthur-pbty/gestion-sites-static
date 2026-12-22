@@ -969,3 +969,98 @@ async fn zip_malveillant() {
     assert!(outside.is_empty(), "{outside:?}");
     assert_eq!(t.read("essai/bon.txt"), "b");
 }
+
+/* ---------- Accueil et recherche ---------- */
+
+const OVERVIEW: &str = "/_admin/api/overview";
+
+#[tokio::test]
+async fn chiffres_de_l_accueil() {
+    let t = T::new().await;
+    t.site("essai", &[("index.html", b"<p>bonjour</p>"), ("img/a.txt", b"123456")]).await;
+    t.site("vide", &[]).await;
+    t.get("/essai/", &[FIREFOX]).await;
+    t.get("/essai/", &[("user-agent", "Mozilla/5.0 (Windows NT 10.0) Chrome/140.0 Safari/537.36")]).await;
+    let last = t.date("essai/img/a.txt").duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let v = t.admin("GET", OVERVIEW, None).await.json();
+    let days = v["days"].as_array().unwrap();
+    assert_eq!(days.len(), 7);
+    assert!(days.windows(2).all(|d| d[0].as_str() < d[1].as_str()), "{days:?}");
+    let s = &v["sites"][0];
+    for (k, want) in [("name", json!("essai")), ("index", json!("index.html")), ("index_ok", json!(true)), ("files", json!(2)),
+        ("bytes", json!(20)), ("modified", json!(last)), ("visitors", json!([0, 0, 0, 0, 0, 0, 2])), ("minify", json!(true)), ("images", json!(true))] {
+        assert_eq!(s[k], want, "{k}");
+    }
+    let empty = &v["sites"][1];
+    assert_eq!((&empty["name"], &empty["files"], &empty["modified"], &empty["index_ok"]), (&json!("vide"), &json!(0), &Value::Null, &json!(false)));
+    assert_eq!(v["trash"], json!({ "count": 0, "bytes": 0 }));
+    t.delete("essai", "img/a.txt").await;
+    let v = t.admin("GET", OVERVIEW, None).await.json();
+    assert_eq!((&v["trash"], &v["sites"][0]["files"]), (&json!({ "count": 1, "bytes": 6 }), &json!(1)));
+    assert_eq!(t.get(OVERVIEW, &[]).await.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn page_par_defaut_absente() {
+    let t = T::new().await;
+    t.site("essai", &[("galerie.html", b"x"), ("d/a.txt", b"x")]).await;
+    let ok = async |index: &str| {
+        t.admin("PUT", "/_admin/api/sites/essai", Some(json!({ "index": index }))).await;
+        t.admin("GET", OVERVIEW, None).await.json()["sites"][0]["index_ok"].clone()
+    };
+    assert_eq!((ok("index.html").await, ok("galerie.html").await, ok("d").await), (json!(false), json!(true), json!(false)));
+}
+
+impl T {
+    /// Chemins trouvés par une recherche, dans l'ordre d'affichage.
+    async fn find(&self, q: &str) -> Vec<String> {
+        let q = percent_encoding::utf8_percent_encode(q, percent_encoding::NON_ALPHANUMERIC);
+        let r = self.admin("GET", &format!("/_admin/api/sites/essai/search?q={q}"), None).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+        r.json()["results"].as_array().unwrap().iter().map(|i| i["path"].as_str().unwrap().to_string()).collect()
+    }
+}
+
+#[tokio::test]
+async fn recherche_sans_accents_ni_majuscules() {
+    let t = T::new().await;
+    t.site("essai", &[("Été/Photo-Où.JPG", b"123"), ("été.html", b"1"), ("autre.txt", b"1"), ("œuvre #1 100 %.txt", b"1")]).await;
+    // Le nom d'abord, puis ce qui n'est trouvé que par son dossier.
+    assert_eq!(t.find("ete").await, ["Été", "été.html", "Été/Photo-Où.JPG"]);
+    assert_eq!(t.find("ÉTÉ").await, t.find("ete").await);
+    assert_eq!(t.find("photo-ou.jpg").await, ["Été/Photo-Où.JPG"]);
+    assert_eq!(t.find("OEUVRE").await, ["œuvre #1 100 %.txt"]);
+    assert_eq!(t.find("#1 100 %").await, ["œuvre #1 100 %.txt"]);
+    assert!(t.find("absent").await.is_empty() && t.find("   ").await.is_empty());
+    let r = t.admin("GET", "/_admin/api/sites/essai/search?q=photo", None).await.json();
+    let one = &r["results"][0];
+    assert_eq!((&one["size"], &one["dir"], one["modified"].is_u64(), &r["more"]), (&json!(3), &json!(false), true, &json!(false)));
+}
+
+#[tokio::test]
+async fn recherche_accents_decomposes() {
+    let t = T::new().await;
+    let mac = "e\u{301}te\u{301}.html"; // comme les écrit macOS
+    t.site("essai", &[(mac, b"1")]).await;
+    assert_eq!(t.find("été").await, [mac]);
+    assert_eq!(t.find("ete").await, [mac]);
+    assert_eq!(t.find("e\u{301}te\u{301}").await, [mac]);
+}
+
+#[tokio::test]
+async fn recherche_plusieurs_mots() {
+    let t = T::new().await;
+    t.site("essai", &[("etapes/07/index.html", b"1"), ("etapes/08/index.html", b"1"), ("index.html", b"1")]).await;
+    assert_eq!(t.find("07 index").await, ["etapes/07/index.html"]);
+    assert_eq!(t.find("index").await, ["etapes/07/index.html", "etapes/08/index.html", "index.html"]);
+}
+
+#[tokio::test]
+async fn recherche_limitee() {
+    let t = T::new().await;
+    let names: Vec<String> = (0..230).map(|i| format!("page-{i:03}.html")).collect();
+    t.site("essai", &names.iter().map(|n| (n.as_str(), &b"1"[..])).collect::<Vec<_>>()).await;
+    let r = t.admin("GET", "/_admin/api/sites/essai/search?q=page", None).await.json();
+    assert_eq!((r["results"].as_array().unwrap().len(), &r["more"]), (200, &json!(true)));
+    assert_eq!(r["results"][0]["path"], "page-000.html");
+}

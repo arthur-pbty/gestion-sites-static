@@ -342,6 +342,18 @@ impl Stats {
         }
     }
 
+    /// Visiteurs des 7 derniers jours, aujourd'hui compris : les dates, puis chaque site.
+    pub fn week(&self) -> ([String; 7], HashMap<String, [u64; 7]>) {
+        let mut g = self.inner.lock().unwrap();
+        g.rotate();
+        let first = g.day.saturating_sub(6);
+        let days = std::array::from_fn(|i| date_str(first + i as u32));
+        let series = |d: &BTreeMap<u32, Day>| {
+            std::array::from_fn(|i| d.get(&(first + i as u32)).map_or(0, |d| d.visitors))
+        };
+        (days, g.sites.iter().map(|(name, d)| (name.clone(), series(d))).collect())
+    }
+
     /// Statistiques d'un site, à garder avec lui dans la corbeille.
     pub fn export(&self, site: &str) -> Value {
         let g = self.inner.lock().unwrap();

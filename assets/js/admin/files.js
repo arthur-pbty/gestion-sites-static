@@ -30,9 +30,9 @@ async function loadFiles() {
   $("file-list").hidden = !entries.length;
   const none = $("files-empty");
   none.hidden = entries.length > 0 && !r.more;
-  none.textContent = r.more ? "Il y a d’autres résultats : précisez la recherche."
+  none.textContent = tidy(r.more ? "Il y a d’autres résultats : précisez la recherche."
     : q ? `Aucun fichier ne correspond à « ${q} ».`
-    : curPath ? "Ce dossier est vide." : "Ce site est vide. Déposez ses fichiers ici, ou un dossier entier.";
+    : curPath ? "Ce dossier est vide." : "Ce site est vide. Déposez ses fichiers ici, ou un dossier entier.");
   if (!q) {
     $("index-missing").hidden = r.index_ok || (!curPath && !entries.length);
     $("index-missing-name").textContent = site().index;

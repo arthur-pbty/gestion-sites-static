@@ -1,21 +1,23 @@
 /* ---------- Dialogue : question, ou confirmation si `value` est absent ---------- */
+// options         : choix dans une liste, au lieu d'un texte à taper
 // hint(texte)     : aide affichée sous le champ pendant la frappe
 // validate(texte) : explication de ce qui ne va pas, "" si tout va bien
 // careful         : le bouton « Annuler » est présélectionné
-function ask({ title, text = "", value, placeholder = "", list = [], ok = "OK", danger = false, careful = false, hint, validate }) {
-  const dlg = $("dlg"), input = $("dlg-input"), help = $("dlg-hint"), question = value !== undefined;
-  $("dlg-title").textContent = title;
-  $("dlg-text").textContent = text;
+function ask({ title, text = "", value, placeholder = "", options, ok = "OK", danger = false, careful = false, hint, validate }) {
+  const dlg = $("dlg"), help = $("dlg-hint"), question = value !== undefined, input = $(options ? "dlg-select" : "dlg-input");
+  $("dlg-title").textContent = tidy(title);
+  $("dlg-text").textContent = tidy(text);
   $("dlg-text").hidden = !text;
-  $("dlg-list").replaceChildren(...list.map((v) => el("option", { value: v })));
+  $("dlg-select").replaceChildren(...(options || []).map((v) => el("option", {}, v)));
   $("dlg-ok").textContent = ok;
   $("dlg-ok").classList.toggle("danger", danger);
   dlg.classList.toggle("red", danger);
+  $("dlg-input").hidden = $("dlg-select").hidden = true;
   input.hidden = help.hidden = !question;
   input.value = value ?? "";
   input.placeholder = placeholder;
   const explain = (problem = "") => {
-    help.textContent = problem || (hint ? hint(input.value.trim()) : "");
+    help.textContent = tidy(problem || (hint ? hint(input.value.trim()) : ""));
     help.classList.toggle("err", !!problem);
   };
   explain();
@@ -34,7 +36,7 @@ function ask({ title, text = "", value, placeholder = "", list = [], ok = "OK", 
     on($("dlg-cancel"), "click", () => done(null));
     on(dlg, "cancel", (e) => { e.preventDefault(); done(null); });
     dlg.showModal();
-    if (question) { input.focus(); input.select(); } else $(careful ? "dlg-cancel" : "dlg-ok").focus();
+    if (question) { input.focus(); input.select?.(); } else $(careful ? "dlg-cancel" : "dlg-ok").focus();
   });
 }
 

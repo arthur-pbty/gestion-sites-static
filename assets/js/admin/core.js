@@ -54,8 +54,10 @@ const siteApi = (name, action = "", query) =>
   `/_admin/api/sites/${encodeURIComponent(name)}${action && "/" + action}${query ? "?" + new URLSearchParams(query) : ""}`;
 
 /* ---------- Messages ---------- */
+// Espaces insécables : ni « ? » ni « : » seul en début de ligne.
+const tidy = (text) => text.replace(/ (?=[?!:;»%])/g, "\u00a0").replace(/« /g, "«\u00a0");
 function toast(message, { error, action } = {}) {
-  const t = el("div", { class: "toast" + (error ? " err" : ""), role: error && "alert" }, el("span", {}, message));
+  const t = el("div", { class: "toast" + (error ? " err" : ""), role: error && "alert" }, el("span", {}, tidy(message)));
   if (action) t.append(el("button", { onclick: () => { t.remove(); action.run(); } }, action.label));
   $("toasts").append(t);
   // Reste affiché tant qu'on le survole ou qu'on y est au clavier.

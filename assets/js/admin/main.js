@@ -58,13 +58,12 @@ async function route() {
 }
 
 function renderSite() {
-  const s = site(), address = `${location.host}/${cur}/`;
+  const s = site();
   $("site-name").replaceChildren(cur, el("i", {}, "."));
   $("site-link").href = `/${cur}/`;
-  $("site-link").textContent = address;
-  $("site-date").textContent = s.created ? `/ depuis le ${fmtDate(s.created, { dateStyle: "long" })}` : "";
+  $("site-link").textContent = `${location.host}/${cur}/`;
+  $("site-date").textContent = s.created ? `Créé le ${fmtDate(s.created, { dateStyle: "medium" })}` : "";
   $("site-num").textContent = `A/P — ${pad(sites.indexOf(s) + 1)}`;
-  $("site-meta").textContent = address;
   for (const a of $("tabs").children) {
     const what = a.dataset.view;
     a.href = "#" + cur + (what && "?" + what);

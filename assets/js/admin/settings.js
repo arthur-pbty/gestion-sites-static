@@ -10,32 +10,30 @@ function renderSettings() {
 async function setOption(change, message) {
   try {
     await api("PUT", siteApi(cur), change);
+    await loadSites();
     toast(message);
   } catch (e) { fail(e); }
-  await loadSites();
-  route();
+  route(); // en cas d'échec, l'interrupteur revient à sa place
 }
 
 const setIndex = (path) => setOption({ index: path }, `Page d’accueil : ${path}`);
 
 async function chooseIndex() {
-  let pages, more;
-  try {
-    const r = await api("GET", siteApi(cur, "search", { q: "htm" }));
-    pages = r.results.filter((f) => !f.dir && isPage(f.path)).map((f) => f.path);
-    more = r.more;
-  } catch (e) { return fail(e); }
-  const s = site();
+  let r;
+  try { r = await api("GET", siteApi(cur, "search", { q: "htm" })); } catch (e) { return fail(e); }
+  const depth = (p) => p.split("/").length, now = site().index;
+  const pages = r.results.filter((f) => !f.dir && isPage(f.path)).map((f) => f.path)
+    .sort((a, b) => depth(a) - depth(b) || a.localeCompare(b, "fr"));
   if (!pages.length) return toast("Ce site ne contient encore aucune page .html", { error: true });
   const v = await ask({
     title: "Page d’accueil",
     text: `Elle s’affiche quand on visite ${location.host}/${cur}/`,
-    value: pages.includes(s.index) ? s.index : pages.length === 1 ? pages[0] : "",
-    placeholder: pages[0], list: pages, ok: "Enregistrer",
-    hint: () => `${count(pages.length, "page")} dans ce site`,
-    validate: (v) => more || pages.includes(v) ? "" : "Aucune page ne porte ce nom",
+    options: pages,
+    value: pages.includes(now) ? now : pages.find((p) => /^index\./i.test(base(p))) || pages[0],
+    hint: () => r.more ? "Il y a trop de pages pour les lister toutes. Pour une autre, utilisez le menu du fichier." : `${count(pages.length, "page")} dans ce site`,
+    ok: "Enregistrer",
   });
-  if (v && v !== s.index) setIndex(v);
+  if (v && v !== now) setIndex(v);
 }
 
 async function renameSite() {

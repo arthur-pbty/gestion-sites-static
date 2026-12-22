@@ -71,7 +71,7 @@
   </section>
 
   <section class="sheet site" id="view-site" aria-labelledby="site-name" hidden>
-    <div class="section-top"><p class="kicker"><a href="#">Mes sites</a> <span id="site-date"></span></p><span class="index-mark" id="site-num" aria-hidden="true"></span></div>
+    <div class="section-top"><p class="kicker"><a href="#">Mes sites</a></p><span class="index-mark" id="site-num" aria-hidden="true"></span></div>
     <div class="title-row">
       <h1 class="heading" id="site-name" tabindex="-1"></h1>
       <p>En ligne à l’adresse <a id="site-link" target="_blank" rel="noopener"></a></p>
@@ -83,7 +83,7 @@
     <div id="view-files" hidden>
       <div class="notice" id="index-missing" hidden>
         <svg class="icon" aria-hidden="true"><use href="#i-alerte"/></svg>
-        <p><b id="index-missing-name"></b> n’existe pas : les visiteurs qui ouvrent le site voient une erreur.</p>
+        <p><b id="index-missing-name"></b> n’existe pas&nbsp;: les visiteurs qui ouvrent le site voient une erreur.</p>
         <button class="btn" id="btn-fix-index">Choisir la page d’accueil</button>
       </div>
       <div class="toolbar">
@@ -132,7 +132,7 @@
 
     <div class="settings" id="view-settings" hidden>
       <section class="setting">
-        <div><h2>Page d’accueil</h2><p>Le fichier affiché à l’adresse du site. En ce moment : <b id="set-index"></b></p></div>
+        <div><h2>Page d’accueil</h2><p>Le fichier affiché à l’adresse du site. En ce moment&nbsp;: <b id="set-index"></b></p></div>
         <button class="btn ghost" id="btn-index">Changer</button>
       </section>
       <section class="setting">
@@ -144,7 +144,7 @@
         <input type="checkbox" role="switch" class="switch" id="opt-images" aria-labelledby="set-images">
       </section>
       <section class="setting">
-        <div><h2>Nom du site</h2><p>L’adresse suit le nom : après un changement, l’ancienne adresse ne fonctionne plus.</p></div>
+        <div><h2>Nom du site</h2><p>L’adresse suit le nom&nbsp;: après un changement, l’ancienne adresse ne fonctionne plus.</p></div>
         <button class="btn ghost" id="btn-rename-site">Renommer</button>
       </section>
       <section class="setting">
@@ -156,10 +156,10 @@
         <button class="btn danger" id="btn-del-site">Supprimer</button>
       </section>
     </div>
-    <div class="page-meta"><span>Arthur Puechberty / Sites</span><span id="site-meta"></span></div>
+    <div class="page-meta"><span>Arthur Puechberty / Sites</span><span id="site-date"></span></div>
   </section>
 </main>
-<footer class="website-footer"><span>Connecté : <span id="whoami"></span></span><nav class="footer-links" aria-label="Pied de page"><a href="/mentions-legales">Mentions légales</a><a href="/confidentialite">Confidentialité</a></nav></footer>
+<footer class="website-footer"><span>Connecté&nbsp;: <span id="whoami"></span></span><nav class="footer-links" aria-label="Pied de page"><a href="/mentions-legales">Mentions légales</a><a href="/confidentialite">Confidentialité</a></nav></footer>
 
 <section class="editor" id="editor" aria-label="Éditeur" hidden>
   <header class="editor-head">
@@ -197,8 +197,8 @@
   <form method="dialog" id="dlg-form">
     <h2 id="dlg-title"></h2>
     <p id="dlg-text"></p>
-    <input id="dlg-input" list="dlg-list" aria-labelledby="dlg-title" aria-describedby="dlg-hint" autocomplete="off" autocapitalize="none" spellcheck="false">
-    <datalist id="dlg-list"></datalist>
+    <input id="dlg-input" aria-labelledby="dlg-title" aria-describedby="dlg-hint" autocomplete="off" autocapitalize="none" spellcheck="false">
+    <select id="dlg-select" aria-labelledby="dlg-title" aria-describedby="dlg-hint"></select>
     <p class="hint" id="dlg-hint" role="status"></p>
     <div class="row">
       <button class="btn ghost" type="button" id="dlg-cancel">Annuler</button>

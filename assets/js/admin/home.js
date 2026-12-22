@@ -32,7 +32,7 @@ function siteCard(s, i) {
     el("a", { class: "arrow", href: `/${s.name}/`, target: "_blank", rel: "noopener", title: "Voir le site en ligne", "aria-label": `Voir ${s.name} en ligne` }, icon("lien")),
     el("h2", {}, el("a", { href: "#" + s.name }, s.name)),
     !s.index_ok && el("p", { class: "warn" }, icon("alerte"),
-      s.files ? `${s.index} n’existe pas : les visiteurs voient une erreur.` : "Aucun fichier : les visiteurs voient une erreur."),
+      tidy(s.files ? `${s.index} n’existe pas : les visiteurs voient une erreur.` : "Aucun fichier : les visiteurs voient une erreur.")),
     weekChart(s),
     el("p", { class: "facts" }, `${count(s.files, "fichier")} / ${fmtSize(s.bytes)}`));
 }
@@ -105,7 +105,8 @@ async function createSite(suggested = "", items = []) {
     if (items.length) toast(`« ${name} » est en ligne`, { action: { label: "Voir", run: () => open(`/${name}/`, "_blank", "noopener") } });
     else toast(`« ${name} » est créé, il attend ses fichiers`);
   } catch (e) { fail(e); }
-  await loadSites();
+  // Un gros import interrompu en route a pu créer le site : on l'ouvre s'il existe.
+  try { await loadSites(); } catch { return; }
   if (sites.some((s) => s.name === name)) go(name);
 }
 

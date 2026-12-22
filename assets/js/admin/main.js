@@ -1,14 +1,15 @@
 /* ---------- Navigation ---------- */
-// #                 accueil
-// #nom/chemin       fichiers
-// #nom?stats        statistiques
-// #nom?reglages     réglages
+// #                           accueil
+// #nom/dossier                fichiers
+// #nom/dossier/page?modifier  éditeur, par-dessus les fichiers
+// #nom?stats, #nom?reglages   statistiques, réglages
 let view = "";       // home, files, stats ou reglages
 let moved = false;   // vrai dès le premier changement de page demandé par l'utilisateur
 let turns = 0;
 
-function go(name, path = "", what = "") {
-  const hash = name ? "#" + name + (path && "/" + enc(path)) + (what && "?" + what) : "#";
+const address = (name, path = "", what = "") => name ? "#" + name + (path && "/" + enc(path)) + (what && "?" + what) : "#";
+function go(...place) {
+  const hash = address(...place), name = place[0];
   if (location.hash === hash || (!name && !location.hash)) route();
   else location.hash = hash;
 }
@@ -24,21 +25,28 @@ function readAddress() {
 }
 
 async function route() {
+  const turn = ++turns;
   if ($("dlg").open) $("dlg-cancel").click();
   closeMenu();
-  const { name, path, what } = readAddress();
+  const { name, path = "", what } = readAddress(), file = what === "modifier" ? path : "";
+  if (!await leaveEditor()) {
+    if (turn === turns) history.pushState(null, "", address(ed.site, ed.path, "modifier"));
+    return;
+  }
+  if (turn !== turns) return; // déjà parti ailleurs
   if (name && !sites.some((s) => s.name === name)) {
     toast(`Aucun site ne s’appelle « ${name} »`, { error: true });
     history.replaceState(null, "", "/");
     return route();
   }
-  const before = `${view} ${cur}`, turn = ++turns;
+  document.title = [file && base(file), name, "Gestion des sites"].filter(Boolean).join(" — ");
+  if (file && view === "files" && cur === name) return openEditor(file); // la page dessous ne bouge pas
+  const before = `${view} ${cur}`, folder = file ? parent(file) : path;
   cur = name || null;
   view = !cur ? "home" : what === "stats" || what === "reglages" ? what : "files";
   const changed = before !== `${view} ${cur}`;
-  if (changed || curPath !== path) $("search").value = "";
-  curPath = path || "";
-  document.title = (cur ? cur + " — " : "") + "Gestion des sites";
+  if (changed || curPath !== folder) $("search").value = "";
+  curPath = folder;
   try {
     if (cur) renderSite();
     else if (!home) await loadHome();
@@ -47,7 +55,7 @@ async function route() {
       if (Date.now() - homeAt > 3000) loadHome().catch(fail);
     }
   } catch (e) { return fail(e); }
-  if (turn !== turns) return; // déjà parti ailleurs
+  if (turn !== turns) return;
   $("view-home").hidden = view !== "home";
   $("view-site").hidden = !cur;
   // Une nouvelle page se lit depuis son titre, au clavier comme à l'écran.
@@ -55,6 +63,7 @@ async function route() {
     scrollTo(0, 0);
     $(cur ? "site-name" : "home-title").focus({ preventScroll: true });
   }
+  if (file) openEditor(file);
 }
 
 function renderSite() {
@@ -66,7 +75,7 @@ function renderSite() {
   $("site-num").textContent = `A/P — ${pad(sites.indexOf(s) + 1)}`;
   for (const a of $("tabs").children) {
     const what = a.dataset.view;
-    a.href = "#" + cur + (what && "?" + what);
+    a.href = address(cur, "", what);
     if ((what || "files") === view) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   }
@@ -80,7 +89,7 @@ function renderSite() {
 
 /* ---------- Menus ---------- */
 const siteItems = () => [
-  ...sites.map((s) => ({ label: s.name, href: "#" + s.name, current: s.name === cur })),
+  ...sites.map((s) => ({ label: s.name, href: address(s.name), current: s.name === cur })),
   sites.length && null,
   { label: "Tous les sites", href: "#", current: !cur },
   { label: "Nouveau site", run: () => createSite() },

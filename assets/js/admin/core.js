@@ -27,9 +27,16 @@ async function readSession() {
   csrf = me.csrf;
   return me;
 }
+// Session terminée : retour à la connexion, qui garde l'adresse. Sauf si l'éditeur contient un
+// texte non enregistré : il reste ouvert, et l'enregistrement suivant reprendra le nouveau jeton.
 function expired() {
-  location.reload(); // la page de connexion garde l'adresse demandée
-  return new Error("Session expirée");
+  if (!edDirty()) {
+    location.reload();
+    return new Error("Session expirée");
+  }
+  return Object.assign(new Error("Session expirée. Reconnectez-vous dans un autre onglet, puis enregistrez : votre texte est toujours là."), {
+    action: { label: "Se reconnecter", run: () => open("/", "_blank", "noopener") },
+  });
 }
 
 // `body` : un objet part en JSON, un texte part tel quel.
@@ -67,7 +74,7 @@ function toast(message, { error, action } = {}) {
   for (const [name, run] of [["pointerenter", hold], ["focusin", hold], ["pointerleave", wait], ["focusout", wait]]) t.addEventListener(name, run);
   wait();
 }
-const fail = (e) => toast(e.message || String(e), { error: true });
+const fail = (e) => toast(e.message || String(e), { error: true, action: e.action });
 
 /* ---------- Formats ---------- */
 const nf = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 1 });

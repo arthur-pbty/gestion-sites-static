@@ -37,26 +37,28 @@ async function loadFiles() {
     $("index-missing").hidden = r.index_ok || (!curPath && !entries.length);
     $("index-missing-name").textContent = site().index;
   }
-  // La ligne qui avait le focus n'existe plus : on repart du dossier affiché.
-  if (document.activeElement === document.body && moved) $("crumbs").lastChild.focus({ preventScroll: true });
+  // La ligne qui avait le focus n'existe plus : on repart du fichier quitté, ou du dossier affiché.
+  if (document.activeElement === document.body && moved) {
+    const edited = [...$("file-rows").querySelectorAll("a")].find((a) => a.dataset.rel === ed.left);
+    (edited || $("crumbs").lastChild).focus({ preventScroll: !edited });
+  }
+  ed.left = null;
 }
 
 function renderCrumbs() {
   const parts = curPath ? curPath.split("/") : [], c = $("crumbs");
-  c.replaceChildren(el("a", { href: "#" + cur }, cur));
-  parts.forEach((p, i) => c.append(el("span", { "aria-hidden": "true" }, "/"), el("a", { href: `#${cur}/${enc(parts.slice(0, i + 1).join("/"))}` }, p)));
+  c.replaceChildren(el("a", { href: address(cur) }, cur));
+  parts.forEach((p, i) => c.append(el("span", { "aria-hidden": "true" }, "/"), el("a", { href: address(cur, parts.slice(0, i + 1).join("/")) }, p)));
   c.lastChild.setAttribute("aria-current", "page");
 }
 
 function fileRow(f) {
   const { rel, name, dir } = f, s = site(), url = `/${cur}/${enc(rel)}${dir ? "/" : ""}`, text = !dir && isText(name);
-  const link = dir ? el("a", { href: `#${cur}/${enc(rel)}` }, name)
-    : text ? el("a", { href: url, onclick: (e) => { if (!e.ctrlKey && !e.metaKey) { e.preventDefault(); openEditor(rel); } } }, name)
-    : el("a", { href: url, target: "_blank", rel: "noopener" }, name);
+  const inside = dir ? address(cur, rel) : text && address(cur, rel, "modifier");
+  const link = el("a", inside ? { href: inside, "data-rel": rel } : { href: url, target: "_blank", rel: "noopener" }, name);
   const more = el("button", { class: "more", "aria-label": `Actions pour ${name}`, "aria-haspopup": "menu", "aria-expanded": "false" }, icon("actions"));
   more.onclick = () => openMenu(more, [
-    dir && { label: "Ouvrir", href: `#${cur}/${enc(rel)}` },
-    text && { label: "Modifier", run: () => openEditor(rel) },
+    inside && { label: dir ? "Ouvrir" : "Modifier", href: inside },
     !dir && { label: "Voir en ligne", href: url, blank: true },
     { label: dir ? "Télécharger en .zip" : "Télécharger", href: siteApi(cur, "download", { path: rel }), download: true },
     { label: "Renommer", run: () => renameEntry(rel) },
@@ -93,8 +95,7 @@ async function newFile() {
   if (!name) return;
   try {
     await api("PUT", siteApi(cur, "content", { path: inHere(name), create: 1 }), "");
-    await loadFiles();
-    openEditor(inHere(name));
+    go(cur, inHere(name), "modifier");
   } catch (e) { fail(e); }
 }
 

@@ -6,7 +6,7 @@ const isText = (name) => {
   return i >= 0 ? TEXT_EXT.has(name.slice(i + 1).toLowerCase()) : !/\.[a-z0-9]+$/i.test(name);
 };
 
-const ed = { site: null, path: null, saved: "", busy: false, lang: null, preview: localStorage.getItem("preview") === "1", draftTimer: 0, hlFrame: 0, hasDraft: false };
+const ed = { site: null, path: null, left: null, saved: "", busy: false, lang: null, preview: localStorage.getItem("preview") === "1", draftTimer: 0, hlFrame: 0, hasDraft: false };
 const edText = () => $("ed-text");
 const edDirty = () => ed.path !== null && edText().value !== ed.saved;
 
@@ -55,7 +55,13 @@ function reloadPreview() {
     try { f.contentWindow.location.reload(); return; } catch {}
   }
   f.dataset.url = url;
-  f.src = url;
+  showFrame(url);
+}
+// Sans laisser de trace dans l'historique : « retour » doit fermer l'éditeur.
+const showFrame = (url) => $("ed-frame").contentWindow.location.replace(url);
+function emptyFrame() {
+  if ($("ed-frame").dataset.url) showFrame("about:blank");
+  delete $("ed-frame").dataset.url;
 }
 
 function setPreview(on) {
@@ -63,8 +69,7 @@ function setPreview(on) {
   localStorage.setItem("preview", on ? "1" : "0");
   $("ed-preview").setAttribute("aria-pressed", String(on));
   $("editor").classList.toggle("with-preview", on);
-  if (on) { sendDraft(); }
-  else { const f = $("ed-frame"); f.src = "about:blank"; delete f.dataset.url; }
+  if (on) sendDraft(); else emptyFrame();
 }
 
 // Envoie le contenu non enregistré au serveur puis rafraîchit l'aperçu.
@@ -90,10 +95,16 @@ async function dropDraft() {
 }
 
 async function openEditor(rel) {
+  const turn = turns;
   let content;
   try {
     content = (await api("GET", siteApi(cur, "content", { path: rel }))).content;
-  } catch (e) { return fail(e); }
+  } catch (e) {
+    fail(e);
+    history.replaceState(null, "", address(cur, parent(rel)));
+    return route();
+  }
+  if (turn !== turns) return; // déjà parti ailleurs
   Object.assign(ed, { site: cur, path: rel, saved: content, lang: langOf(rel), hasDraft: false });
   $("ed-path").textContent = `${cur}/${rel}`;
   $("ed-open").href = `/${cur}/${enc(rel)}`;
@@ -112,7 +123,7 @@ async function openEditor(rel) {
 // L'éditeur couvre la page : ce qui est dessous n'est plus accessible au clavier.
 function showEditor(on) {
   $("editor").hidden = !on;
-  $("main").inert = $("topbar").inert = on;
+  for (const e of document.querySelectorAll("#skip, #topbar, #main, footer")) e.inert = on;
 }
 
 async function saveEditor() {
@@ -131,17 +142,24 @@ async function saveEditor() {
   finally { ed.busy = false; $("ed-save").disabled = false; }
 }
 
-async function closeEditor() {
-  if (edDirty()) {
-    const ok = await ask({ title: "Fermer sans enregistrer ?", text: "Les modifications non enregistrées seront perdues.", ok: "Fermer", danger: true });
-    if (!ok) return;
-  }
+// Ferme l'éditeur. Faux si son texte n'est pas enregistré et qu'on choisit d'y rester.
+async function leaveEditor() {
+  if (ed.path === null) return true;
+  if (edDirty() && !await ask({ title: "Fermer sans enregistrer ?", text: "Les modifications non enregistrées seront perdues.", ok: "Fermer", danger: true })) return false;
   clearTimeout(ed.draftTimer);
-  await dropDraft();
+  dropDraft();
+  emptyFrame();
   showEditor(false);
-  const f = $("ed-frame"); f.src = "about:blank"; delete f.dataset.url;
-  ed.path = null;
-  if (cur) loadFiles();
+  [ed.left, ed.path] = [ed.path, null];
+  return true;
+}
+
+// « Fermer » revient à la page d'avant, ou au dossier du fichier s'il a été ouvert directement.
+function closeEditor() {
+  if (moved) return history.back();
+  moved = true;
+  history.replaceState(null, "", address(ed.site, parent(ed.path)));
+  route();
 }
 
 function setupEditor() {
@@ -154,16 +172,17 @@ function setupEditor() {
   t.addEventListener("scroll", edSyncScroll);
   t.addEventListener("keydown", (e) => {
     if (e.key === "Tab" && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      e.preventDefault();
       const { selectionStart: a, selectionEnd: b, value: v } = t;
       if (e.shiftKey) {
-        // Retire jusqu'à 2 espaces en début de ligne
+        // Retire jusqu'à 2 espaces en début de ligne ; s'il n'y en a pas, sort du texte.
         const ls = v.lastIndexOf("\n", a - 1) + 1;
         const rm = v.slice(ls, ls + 2).match(/^ {1,2}/)?.[0].length || 0;
-        if (rm) { t.setRangeText("", ls, ls + rm, "preserve"); }
+        if (!rm) return;
+        t.setRangeText("", ls, ls + rm, "preserve");
       } else {
         t.setRangeText("  ", a, b, "end");
       }
+      e.preventDefault();
       t.dispatchEvent(new Event("input"));
     } else if (e.key === "Enter" && !e.ctrlKey && !e.metaKey) {
       // Conserve l'indentation de la ligne courante

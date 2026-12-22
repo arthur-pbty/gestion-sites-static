@@ -80,8 +80,9 @@ function fmtSize(n) {
   do { n /= 1024; i++; } while (n >= 1024 && i < 3);
   return `${nf.format(n < 10 ? n : Math.round(n))} ${["Ko", "Mo", "Go", "To"][i]}`;
 }
-const fmtDate = (s, options = { dateStyle: "medium", timeStyle: "short" }) => new Date(s * 1000).toLocaleString("fr-FR", options);
-const fmtDay = (iso, options) => new Date(iso + "T00:00:00Z").toLocaleDateString("fr-FR", { ...options, timeZone: "UTC" });
+const premier = (text) => text.replace(/\b1 (?=[a-zéû])/, "1er "); // « 1er décembre »
+const fmtDate = (s, options = { dateStyle: "medium", timeStyle: "short" }) => premier(new Date(s * 1000).toLocaleString("fr-FR", options));
+const fmtDay = (iso, options) => premier(new Date(iso + "T00:00:00Z").toLocaleDateString("fr-FR", { ...options, timeZone: "UTC" }));
 const relative = new Intl.RelativeTimeFormat("fr", { numeric: "auto" });
 function ago(s) {
   const seconds = Date.now() / 1000 - s;

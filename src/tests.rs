@@ -431,6 +431,25 @@ async fn visites_comptees() {
     assert_eq!((v["views"].as_u64(), v["visitors"].as_u64()), (Some(2), Some(1)), "{s}");
 }
 
+/// Au-delà des premières lignes, le reste est regroupé : les parts affichées font bien 100 %.
+#[tokio::test]
+async fn repartitions_completes() {
+    let t = T::new().await;
+    let pages: Vec<String> = (10..22).map(|i| format!("p{i}.html")).collect();
+    let files: Vec<(&str, &[u8])> = pages.iter().map(|p| (p.as_str(), PAGE.as_bytes())).collect();
+    t.site("essai", &files).await;
+    for (i, page) in pages.iter().enumerate() {
+        let (ua, from) = (format!("Mozilla/5.0 Firefox/{}.0", 100 + i), format!("https://site{i}.fr/lien"));
+        t.get(&format!("/essai/{page}"), &[("user-agent", &ua), ("referer", &from)]).await;
+    }
+    let v = t.admin("GET", "/_admin/api/sites/essai/stats?days=7", None).await.json();
+    let total = |list: &str, field: &str| v[list].as_array().unwrap().iter().map(|x| x[field].as_u64().unwrap()).sum::<u64>();
+    assert_eq!((v["views"].as_u64(), v["visitors"].as_u64()), (Some(12), Some(12)), "{v}");
+    assert_eq!((total("top", "views"), total("sources", "count")), (12, 12), "{v}");
+    assert_eq!(v["sources"].as_array().unwrap().last().unwrap(), &json!({ "name": "Autres", "count": 4 }));
+    assert_eq!(v["top"].as_array().unwrap().last().unwrap(), &json!({ "path": "(autres pages)", "views": 2 }));
+}
+
 /* ---------- Corbeille ---------- */
 
 const TRASH: &str = "/_admin/api/trash";

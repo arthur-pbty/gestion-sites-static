@@ -106,7 +106,7 @@
     <div id="view-stats" hidden>
       <div class="toolbar">
         <div class="periods" id="period" role="group" aria-label="Période">
-          <button data-days="1">24 h</button><button data-days="7">7 jours</button><button data-days="30">30 jours</button><button data-days="90">90 jours</button><button data-days="365">1 an</button>
+          <button data-days="1">24 h</button><button data-days="7" aria-label="7 jours">7 j<span>ours</span></button><button data-days="30" aria-label="30 jours">30 j<span>ours</span></button><button data-days="90" aria-label="90 jours">90 j<span>ours</span></button><button data-days="364">1 an</button>
         </div>
         <p class="note">Sans cookie. Les robots et vos propres visites ne comptent pas.</p>
       </div>
@@ -116,17 +116,18 @@
         <div><dt>Aujourd’hui</dt><dd id="st-today"></dd></div>
       </dl>
       <figure class="chart-box">
-        <figcaption class="legend"><span><i class="dot vis"></i>Visiteurs</span><span><i class="dot views"></i>Pages vues</span></figcaption>
-        <div class="chart" id="chart"></div>
-        <p class="chart-tip" id="chart-tip" hidden></p>
+        <figcaption class="legend"><b id="chart-unit"></b><span><i class="dot vis"></i>Visiteurs</span><span><i class="dot views"></i>Pages vues</span></figcaption>
+        <div class="chart" id="chart" role="group" tabindex="0"></div>
+        <p class="chart-tip" id="chart-tip" role="status" hidden></p>
       </figure>
-      <div class="groups">
-        <section class="group"><h2>Pages</h2><table class="bars"><tbody id="top-pages"></tbody></table></section>
-        <section class="group"><h2>Sources</h2><table class="bars"><tbody id="bd-sources"></tbody></table></section>
-        <section class="group"><h2>Pays <span>d’après la langue du navigateur</span></h2><table class="bars"><tbody id="bd-countries"></tbody></table></section>
-        <section class="group"><h2>Appareils</h2><table class="bars"><tbody id="bd-devices"></tbody></table></section>
-        <section class="group"><h2>Navigateurs</h2><table class="bars"><tbody id="bd-browsers"></tbody></table></section>
-        <section class="group"><h2>Systèmes</h2><table class="bars"><tbody id="bd-systems"></tbody></table></section>
+      <p class="note" id="parts-note" hidden>Ci-dessous, hier et aujourd’hui en entier&nbsp;: ces listes sont tenues par jour, pas par heure.</p>
+      <div class="groups" id="parts">
+        <section class="group"><h2>Pages</h2><ol class="parts" id="top-pages"></ol></section>
+        <section class="group"><h2>Sources</h2><ol class="parts" id="bd-sources"></ol></section>
+        <section class="group"><h2>Pays <span>d’après la langue du navigateur</span></h2><ol class="parts" id="bd-countries"></ol></section>
+        <section class="group"><h2>Appareils</h2><ol class="parts" id="bd-devices"></ol></section>
+        <section class="group"><h2>Navigateurs</h2><ol class="parts" id="bd-browsers"></ol></section>
+        <section class="group"><h2>Systèmes</h2><ol class="parts" id="bd-systems"></ol></section>
       </div>
     </div>
 

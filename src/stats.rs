@@ -401,10 +401,18 @@ fn default_days() -> u32 {
     30
 }
 
-fn top(map: HashMap<&str, u64>, n: usize) -> Vec<Value> {
+/// Les `n` premiers ; le reste est regroupé sous `other`, en dernier, pour que les parts affichées
+/// totalisent toutes les visites.
+fn top(mut map: HashMap<&str, u64>, n: usize, other: &'static str) -> Vec<Value> {
+    let mut rest = map.remove(other).unwrap_or(0);
     let mut v: Vec<(&str, u64)> = map.into_iter().collect();
     v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-    v.truncate(n);
+    if v.len() > n {
+        rest += v.drain(n..).map(|(_, c)| c).sum::<u64>();
+    }
+    if rest > 0 {
+        v.push((other, rest));
+    }
     v.into_iter()
         .map(|(k, c)| json!({ "name": k, "count": c }))
         .collect()
@@ -490,12 +498,12 @@ pub async fn get(
         "views": views,
         "visitors": visitors,
         "today": { "views": today.views, "visitors": today.visitors },
-        "top": top(pages, 10).into_iter().map(|p| json!({ "path": p["name"], "views": p["count"] })).collect::<Vec<_>>(),
-        "sources": top(sources, 8),
-        "devices": top(devices, 5),
-        "browsers": top(browsers, 6),
-        "systems": top(systems, 6),
-        "countries": top(countries, 8),
+        "top": top(pages, 10, OTHER).into_iter().map(|p| json!({ "path": p["name"], "views": p["count"] })).collect::<Vec<_>>(),
+        "sources": top(sources, 8, "Autres"),
+        "devices": top(devices, 5, "Autre"),
+        "browsers": top(browsers, 6, "Autre"),
+        "systems": top(systems, 6, "Autre"),
+        "countries": top(countries, 8, "Autres"),
     })))
 }
 

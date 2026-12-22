@@ -17,7 +17,7 @@ use axum::extract::ConnectInfo;
 use crate::{
     State,
     cache::Entry,
-    compress, images, minify,
+    compress, images, minify, pages,
     sites::valid_name,
     stats,
     util::{add_vary, client_ip, not_modified, safe_rel},
@@ -39,17 +39,6 @@ const PATH_SET: &AsciiSet = &CONTROLS
 
 const SANDBOX_CSP: &str = "sandbox allow-scripts allow-forms allow-popups \
 allow-popups-to-escape-sandbox allow-modals allow-downloads";
-
-fn not_found() -> Response {
-    (
-        StatusCode::NOT_FOUND,
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        "<!doctype html><meta charset=utf-8><title>404</title>\
-         <body style=\"font-family:system-ui;display:grid;place-items:center;height:90vh;color:#555\">\
-         <h1>404 — Page introuvable</h1></body>",
-    )
-        .into_response()
-}
 
 fn redirect(to: String) -> Response {
     Redirect::permanent(&to).into_response()
@@ -76,13 +65,15 @@ pub async fn serve_site(
         Some((n, s)) => (n, Some(s)),
         None => (rest, None),
     };
-    if !valid_name(name) {
-        return not_found();
-    }
-    let Some(meta) = st.sites.get(name) else {
-        return not_found();
+    let Some(meta) = Some(name).filter(|n| valid_name(n)).and_then(|n| st.sites.get(n)) else {
+        return pages::not_found(req.method(), req.headers(), None);
     };
     let root = st.sites.dir(name);
+    // Page introuvable dans ce site : on propose son accueil, à condition qu'il existe.
+    let not_found = async |method: &Method, h: &HeaderMap| {
+        let home = tokio::fs::metadata(root.join(&meta.index)).await.is_ok_and(|m| m.is_file());
+        pages::not_found(method, h, home.then_some(name))
+    };
 
     // `/nom` → `/nom/` : indispensable pour que les liens relatifs (css/, js/, img/...)
     // de chaque site se résolvent dans SON dossier, même si plusieurs sites ont des
@@ -101,17 +92,17 @@ pub async fn serve_site(
         root.join(&meta.index)
     } else {
         let Ok(decoded) = percent_decode_str(sub).decode_utf8() else {
-            return not_found();
+            return not_found(req.method(), req.headers()).await;
         };
         let Some(rel) = safe_rel(&decoded) else {
-            return not_found();
+            return not_found(req.method(), req.headers()).await;
         };
         // Fichiers cachés (.env, .git, .htaccess…) jamais servis, sauf .well-known.
         if rel.components().any(|c| {
             let s = c.as_os_str().to_string_lossy();
             s.starts_with('.') && s != ".well-known"
         }) {
-            return not_found();
+            return not_found(req.method(), req.headers()).await;
         }
         let p = root.join(rel);
         match tokio::fs::metadata(&p).await {
@@ -135,7 +126,7 @@ pub async fn serve_site(
         } else if let Ok(body) = tokio::fs::read(&page).await {
             ([(header::CONTENT_TYPE, "text/html")], body).into_response()
         } else {
-            return not_found();
+            return not_found(req.method(), req.headers()).await;
         };
         *res.status_mut() = StatusCode::NOT_FOUND;
         site_headers(&st, &mut res);

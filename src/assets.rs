@@ -1,4 +1,4 @@
-//! Fichiers de l'interface (styles, scripts, polices), préparés une seule fois au démarrage :
+//! Fichiers de l'interface (styles, scripts, polices, icône), préparés une seule fois au démarrage :
 //! assemblés, minifiés, compressés au maximum, puis nommés d'après leur contenu. Une nouvelle
 //! version change l'adresse : le navigateur peut donc garder chaque fichier un an.
 
@@ -19,17 +19,23 @@ use crate::{
 };
 
 /// Polices du portfolio (licence SIL OFL 1.1), servies par l'application : aucun service tiers.
-const FONTS: [(&str, &[u8]); 4] = [
-    ("dm-sans.woff2", include_bytes!("../assets/fonts/dm-sans.woff2")),
-    ("dm-mono-400.woff2", include_bytes!("../assets/fonts/dm-mono-400.woff2")),
-    ("dm-mono-500.woff2", include_bytes!("../assets/fonts/dm-mono-500.woff2")),
-    ("space-grotesk.woff2", include_bytes!("../assets/fonts/space-grotesk.woff2")),
+const FONT: &str = "font/woff2";
+const READY: [(&str, &str, &[u8]); 5] = [
+    ("dm-sans.woff2", FONT, include_bytes!("../assets/fonts/dm-sans.woff2")),
+    ("dm-mono-400.woff2", FONT, include_bytes!("../assets/fonts/dm-mono-400.woff2")),
+    ("dm-mono-500.woff2", FONT, include_bytes!("../assets/fonts/dm-mono-500.woff2")),
+    ("space-grotesk.woff2", FONT, include_bytes!("../assets/fonts/space-grotesk.woff2")),
+    // Celle de tous les autres sites d'arthurp.fr.
+    ("favicon.ico", "image/x-icon", include_bytes!("../assets/favicon.ico")),
 ];
 
+const BASE_CSS: &str = include_str!("../assets/css/base.css");
+
 /// Une seule feuille de style par page, avec seulement ce qu'elle utilise.
-const STYLES: [(&str, &[&str]); 3] = [
-    ("login.css", &[include_str!("../assets/app.css")]),
-    ("legal.css", &[include_str!("../assets/app.css")]),
+const STYLES: [(&str, &[&str]); 4] = [
+    ("login.css", &[BASE_CSS, include_str!("../assets/css/login.css")]),
+    ("legal.css", &[BASE_CSS, include_str!("../assets/css/legal.css")]),
+    ("error.css", &[BASE_CSS, include_str!("../assets/css/error.css")]),
     ("admin.css", &[include_str!("../assets/app.css")]),
 ];
 
@@ -78,8 +84,8 @@ pub fn all() -> &'static Assets {
 impl Assets {
     fn build() -> Self {
         let mut a = Self::default();
-        for (name, data) in FONTS {
-            a.add(name, "font/woff2", Bytes::from_static(data), None);
+        for (name, content_type, data) in READY {
+            a.add(name, content_type, Bytes::from_static(data), None);
         }
         // Les adresses des polices sont connues : le reste peut être préparé en parallèle.
         let ready: Vec<_> = std::thread::scope(|s| {

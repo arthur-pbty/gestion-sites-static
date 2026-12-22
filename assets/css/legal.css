@@ -1,0 +1,11 @@
+/* Pages légales. */
+main { max-width: 980px; margin: 28px auto 34px; padding: clamp(26px, 5vw, 67px); background: var(--paper); box-shadow: 0 9px 18px #1b263012, 0 28px 55px #1b26300d; }
+main a { color: var(--blue); }
+h1 { margin: 32px 0 40px; color: var(--blue); font: 700 clamp(42px, 7vw, 88px)/.94 var(--display); letter-spacing: -.08em; }
+h1 b { color: var(--coral); }
+h2 { margin: 36px 0 0; font: 700 25px/1.2 var(--display); letter-spacing: -.04em; }
+main p:not(.kicker), li { max-width: 740px; font-size: 15px; line-height: 1.75; }
+ul { padding-left: 20px; }
+code { font: 14px var(--mono); overflow-wrap: anywhere; }
+.website-footer { max-width: 980px; }
+@media (max-width: 740px) { main { margin: 13px 12px 24px; } h1 { margin: 20px 0 28px; } }

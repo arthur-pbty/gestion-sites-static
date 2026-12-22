@@ -1064,3 +1064,123 @@ async fn recherche_limitee() {
     assert_eq!((r["results"].as_array().unwrap().len(), &r["more"]), (200, &json!(true)));
     assert_eq!(r["results"][0]["path"], "page-000.html");
 }
+
+/* ---------- Pages publiques ---------- */
+
+/// Ce qu'un navigateur demande en ouvrant une adresse.
+const HTML: (&str, &str) = ("accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
+
+#[tokio::test]
+async fn page_404_dans_la_bonne_langue() {
+    let t = T::new().await;
+    for (accept_language, lang, title) in [
+        ("fr-FR,fr;q=0.9,en;q=0.8", "fr", "Hors trajectoire."),
+        ("en-US,en;q=0.9,fr;q=0.8", "en", "Off course."),
+        ("en;q=0.5, fr;q=0.9", "fr", "Hors trajectoire."),
+        ("de", "en", "Off course."),
+        ("", "fr", "Hors trajectoire."),
+    ] {
+        let r = t.get("/inconnu/", &[HTML, ("accept-language", accept_language)]).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND, "{accept_language}");
+        assert_eq!(r.header("content-language"), lang, "{accept_language}");
+        assert!(r.text().contains(title), "{accept_language} : {}", r.text());
+        assert!(r.text().contains(&format!("<html lang=\"{lang}\">")), "{accept_language}");
+        for name in ["Accept", "Accept-Language"] {
+            assert!(r.header("vary").split(',').any(|v| v.trim() == name), "Vary : {}", r.header("vary"));
+        }
+        // Un fichier déposé juste après doit apparaître tout de suite.
+        assert_eq!(r.header("cache-control"), "no-store");
+        assert!(!r.text().contains("/_a/"), "pas de mesure d'audience");
+        for asset in assets_of(&r.text()) {
+            assert_eq!(t.get(&asset, &[]).await.status, StatusCode::OK, "{asset}");
+        }
+    }
+    let r = t.get("/inconnu/", &[HTML, BR]).await;
+    assert!(prepared(&r) && r.plain().len() > r.body.len());
+    let head = t.send("HEAD", "/inconnu/", &[HTML], Payload::default()).await;
+    assert_eq!((head.status, head.body.len()), (StatusCode::NOT_FOUND, 0));
+}
+
+#[tokio::test]
+async fn page_404_ramene_au_site() {
+    let t = T::new().await;
+    t.site("essai", &[("index.html", b"<p>x</p>")]).await;
+    t.site("vide", &[]).await;
+    let home = async |uri: &str| {
+        let html = t.get(uri, &[HTML]).await.text();
+        let main = html.split("<main").nth(1).unwrap().to_string();
+        main.split("href=\"").nth(1).unwrap().split('"').next().unwrap().to_string()
+    };
+    assert_eq!(home("/essai/absent.html").await, "/essai/");
+    assert_eq!(home("/essai/dossier/absent/").await, "/essai/");
+    assert_eq!(home("/essai/.git/config").await, "/essai/");
+    assert_eq!(home("/inconnu/page").await, "https://arthurp.fr");
+    // L'accueil du site n'existe pas : y renvoyer tournerait en rond.
+    assert_eq!(home("/vide/").await, "https://arthurp.fr");
+    assert_eq!(home("/vide/absent.html").await, "https://arthurp.fr");
+    let en = t.get("/inconnu/", &[HTML, ("accept-language", "en")]).await.text();
+    assert!(en.contains("href=\"https://arthurp.fr/en/\""));
+}
+
+#[tokio::test]
+async fn page_404_courte_pour_un_fichier() {
+    let t = T::new().await;
+    t.site("essai", &[("index.html", b"<p>x</p>")]).await;
+    for accept in ["image/avif,image/webp,*/*;q=0.8", "text/css,*/*;q=0.1", "*/*"] {
+        let r = t.get("/essai/absent.png", &[("accept", accept)]).await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND);
+        assert!(r.body.len() < 64, "{accept} : {} octets", r.body.len());
+        assert_eq!(r.header("content-type"), "text/plain; charset=utf-8");
+    }
+}
+
+#[tokio::test]
+async fn page_404_du_site_conservee() {
+    let t = T::new().await;
+    t.site("essai", &[("404.html", b"<h1>Perdu ?</h1>")]).await;
+    let r = t.get("/essai/absent", &[HTML]).await;
+    assert_eq!((r.status, r.text().as_str()), (StatusCode::NOT_FOUND, "<h1>Perdu ?</h1>"));
+}
+
+/// Les sites hébergés sans icône n'héritent pas de celle de l'outil.
+#[tokio::test]
+async fn favicon_ico_toujours_absent() {
+    let t = T::new().await;
+    assert_eq!(t.get("/favicon.ico", &[]).await.status, StatusCode::NOT_FOUND);
+    let html = t.get("/", &[]).await.text();
+    let icon = html.split("rel=\"icon\" href=\"").nth(1).unwrap().split('"').next().unwrap();
+    let r = t.get(icon, &[]).await;
+    assert_eq!((r.status, r.header("content-type").as_str()), (StatusCode::OK, "image/x-icon"));
+    assert_eq!(&r.body[..], include_bytes!("../assets/favicon.ico"));
+}
+
+#[tokio::test]
+async fn poids_de_la_connexion() {
+    let t = T::new().await;
+    for uri in ["/", "/en/"] {
+        let html = t.get(uri, &[]).await.text();
+        let mut total = 0;
+        for a in assets_of(&html).iter().filter(|a| a.ends_with(".css") || a.ends_with(".js")) {
+            total += t.get(a, &[BR]).await.body.len();
+        }
+        assert!((1000..=4000).contains(&total), "{uri} : {total} octets"); // 22 818 avant la refonte
+    }
+}
+
+/// Le message d'erreur anglais dépend du code de la réponse, pas du texte français.
+#[tokio::test]
+async fn erreurs_de_connexion_traduisibles() {
+    let t = T::new().await;
+    let body = json!({ "username": "admin", "password": "faux" });
+    let mut statuses = Vec::new();
+    for _ in 0..12 {
+        let r = t.send("POST", "/_admin/login", &[], Payload::from(body.clone())).await;
+        statuses.push(r.status.as_u16());
+        if r.status == StatusCode::TOO_MANY_REQUESTS {
+            assert!(r.json()["error"].as_str().unwrap().contains(char::is_numeric), "{}", r.text());
+            break;
+        }
+    }
+    statuses.dedup();
+    assert_eq!(statuses, [401, 429]);
+}

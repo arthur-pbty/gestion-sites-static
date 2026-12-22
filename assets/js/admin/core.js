@@ -78,14 +78,14 @@ const fail = (e) => toast(e.message || String(e), { error: true, action: e.actio
 
 /* ---------- Formats ---------- */
 const nf = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 1 });
-const count = (n, one, many = one + "s") => `${nf.format(n)} ${n > 1 ? many : one}`;
+const count = (n, one, many = one + "s") => `${nf.format(n)}\u00a0${n > 1 ? many : one}`;
 const sum = (list) => list.reduce((a, b) => a + b, 0);
 const pad = (n) => String(n).padStart(2, "0");
 function fmtSize(n) {
-  if (n < 1024) return `${n} o`;
+  if (n < 1024) return `${n}\u00a0o`;
   let i = -1;
   do { n /= 1024; i++; } while (n >= 1024 && i < 3);
-  return `${nf.format(n < 10 ? n : Math.round(n))} ${["Ko", "Mo", "Go", "To"][i]}`;
+  return `${nf.format(n < 10 ? n : Math.round(n))}\u00a0${["Ko", "Mo", "Go", "To"][i]}`;
 }
 const premier = (text) => text.replace(/\b1 (?=[a-zéû])/, "1er "); // « 1er décembre »
 const fmtDate = (s, options = { dateStyle: "medium", timeStyle: "short" }) => premier(new Date(s * 1000).toLocaleString("fr-FR", options));

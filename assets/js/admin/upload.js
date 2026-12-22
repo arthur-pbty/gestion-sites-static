@@ -93,7 +93,8 @@ async function importHere(items) {
   try {
     const r = await upload(items, { to, path });
     if (r.files && r.unchanged === r.files) toast("Rien n’a changé : tout était déjà à jour");
-    else toast(count(r.files, "fichier importé", "fichiers importés") + (r.replaced ? `, dont ${count(r.replaced, "remplacé")}` : ""));
+    else toast(count(r.files, "fichier importé", "fichiers importés") + (r.replaced ? `, dont ${count(r.replaced, "remplacé")}` : ""),
+      { action: r.trash && { label: "Corbeille", run: () => go(null, "", "corbeille") } });
   } catch (e) { fail(e); }
   if (cur === to) loadFiles();
 }

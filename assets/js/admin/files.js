@@ -121,14 +121,3 @@ async function delEntry(rel, dir) {
     loadFiles();
   } catch (e) { fail(e); }
 }
-
-// Remet en place ce qu'une suppression vient d'envoyer à la corbeille.
-async function undo(id) {
-  try {
-    const r = await api("POST", `/_admin/api/trash/${id}/restore`, {});
-    await loadSites();
-    toast("Tout est revenu à sa place");
-    if (view === "home" || r.site !== cur) go(r.site);
-    else route();
-  } catch (e) { fail(e); }
-}

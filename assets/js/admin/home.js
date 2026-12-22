@@ -23,7 +23,8 @@ function renderHome() {
   ));
   $("site-grid").replaceChildren(...home.sites.map(siteCard), $("new-site"));
   $("new-num").textContent = pad(home.sites.length + 1);
-  $("home-meta").textContent = `${count(home.sites.length, "site")} / ${fmtSize(sum(home.sites.map((s) => s.bytes)))}`;
+  $("home-meta").replaceChildren(`${count(home.sites.length, "site")} / ${fmtSize(sum(home.sites.map((s) => s.bytes)))}`,
+    ...(home.trash.count ? [" / ", el("a", { href: address(null, "", "corbeille") }, `Corbeille ${fmtSize(home.trash.bytes)}`)] : []));
 }
 
 function siteCard(s, i) {
@@ -76,6 +77,12 @@ function nameProblem(name, except) {
   return name !== except && sites.some((s) => s.name === name) ? `Un site s’appelle déjà « ${name} »` : "";
 }
 
+function freeName(name) {
+  let n = 2;
+  while (nameProblem(`${name}-${n}`)) n++;
+  return `${name}-${n}`;
+}
+
 const askName = async (question, except) => {
   const v = await ask({
     placeholder: "mon-site",
@@ -94,7 +101,7 @@ async function createSite(suggested = "", items = []) {
     name = await askName({
       title: problem ? "Quel autre nom ?" : items.length ? "Quel nom pour ce site ?" : "Nouveau site",
       text: problem ? `${problem}. Pour le mettre à jour, annulez, ouvrez-le et déposez le dossier dedans.` : "Il donne son adresse au site.",
-      value: problem ? name + "-2" : "",
+      value: problem ? freeName(name) : "",
       ok: "Créer le site",
     });
     if (!name) return;

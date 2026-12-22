@@ -55,6 +55,7 @@ const SCRIPTS: [(&str, &[&str]); 3] = [
             include_str!("../assets/js/admin/highlight.js"),
             include_str!("../assets/js/admin/editor.js"),
             include_str!("../assets/js/admin/stats.js"),
+            include_str!("../assets/js/admin/trash.js"),
             include_str!("../assets/js/admin/upload.js"),
             include_str!("../assets/js/admin/main.js"),
         ],

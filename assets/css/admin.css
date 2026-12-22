@@ -6,7 +6,8 @@ h1:focus-visible, [tabindex="-1"]:focus-visible { outline: 0; }
 
 .topbar button { display: inline-flex; align-items: center; gap: 3px; padding: 8px 6px; border: 0; background: none; }
 .topbar button .icon { width: 15px; height: 15px; }
-.topbar button:hover, .topbar [aria-expanded="true"] { color: var(--blue); }
+.topbar button:hover, .topbar [aria-expanded="true"], #btn-trash:hover, #btn-trash[aria-current] { color: var(--blue); }
+#btn-trash { padding: 8px 6px; }
 #btn-menu { display: none; }
 
 .btn .icon { width: 16px; height: 16px; }
@@ -104,6 +105,28 @@ h1:focus-visible, [tabindex="-1"]:focus-visible { outline: 0; }
 .tag { display: inline-block; margin-left: 10px; padding: 2px 7px; background: var(--yellow); font: 500 10px/1.5 var(--mono); letter-spacing: .06em; text-transform: uppercase; }
 .more { display: grid; place-items: center; width: 44px; height: 44px; margin-left: auto; padding: 0; border: 0; background: none; }
 .empty { margin: 0; padding: 44px 0 30px; font: 400 clamp(20px, 2vw, 26px)/1.3 var(--serif); letter-spacing: -.02em; text-align: center; }
+
+/* Corbeille */
+.trash { background: var(--mint); }
+.trash .heading { font-size: clamp(46px, 7.4vw, 108px); text-transform: uppercase; overflow-wrap: normal; }
+.trash ul { margin: 0; padding: 0; list-style: none; }
+#trash-list > li { border-bottom: 1px dashed #1e252b33; }
+#trash-list > :first-child { border-top: 1px solid; }
+.kept { display: grid; grid-template: "icon what when acts" / auto minmax(0, 1fr) auto 174px; align-items: center; gap: 0 14px; min-height: 68px; padding: 9px 0; }
+.kept > .icon { grid-area: icon; color: var(--blue); }
+.kept .what { grid-area: what; line-height: 1.35; overflow-wrap: anywhere; }
+.kept .when { grid-area: when; }
+.kept b { font-weight: 500; }
+.kept small { display: block; font: 12px/1.5 var(--mono); color: var(--soft); }
+.kept .why { color: var(--red); }
+.kept .acts { grid-area: acts; display: flex; justify-content: flex-end; align-items: center; gap: 4px; }
+.kept .more { margin: 0; }
+.kept .btn:disabled { opacity: .4; pointer-events: none; }
+summary.kept { cursor: pointer; }
+[open] > .kept .btn { background: var(--ink); color: var(--paper); box-shadow: none; }
+[open] > .kept .btn .icon { transform: scaleY(-1); }
+details li.kept { grid-template: "what acts" / minmax(0, 1fr) auto; min-height: 58px; margin-left: 9px; padding-left: 24px; border-left: 1px solid var(--blue); }
+details ul { padding-bottom: 14px !important; }
 
 /* Réglages */
 .setting { display: flex; justify-content: space-between; align-items: center; gap: 30px; padding: 20px 0; border-bottom: 1px dashed #1e252b33; }
@@ -234,6 +257,7 @@ dialog .row { justify-content: flex-end; margin-top: 6px; }
   .site-grid, .groups { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .new-site { grid-column: span 1 !important; }
   .new-site:nth-child(odd) { grid-column: span 2 !important; }
+  .kept { grid-template: "icon what acts" "icon when acts" / auto minmax(0, 1fr) auto; }
 }
 @media (max-width: 740px) {
   .topbar-actions > :not(#btn-menu) { display: none; }
@@ -255,6 +279,9 @@ dialog .row { justify-content: flex-end; margin-top: 6px; }
   .list th.num, .list td.num { display: none; }
   .list td, .list th { padding-left: 0; }
   .name .size { display: block; }
+  .kept { grid-template: "icon what" "icon when" ". acts" / auto minmax(0, 1fr); padding: 13px 0; }
+  .kept .acts { justify-content: flex-start; margin-top: 8px; }
+  details li.kept { grid-template: "what" "acts"; }
   .notice { flex-wrap: wrap; }
   .notice p { flex: 1 1 70%; }
   .notice .btn { flex: 1 1 100%; }

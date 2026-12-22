@@ -15,6 +15,7 @@
 </head>
 <body data-page="admin">
 <svg hidden>
+  <symbol id="i-site" viewBox="0 0 24 24"><path d="M3 5h18v14H3zM3 9.5h18M6 7.3h.01"/></symbol>
   <symbol id="i-dossier" viewBox="0 0 24 24"><path d="M3 5h6.5l2 2.5H21V19H3z"/></symbol>
   <symbol id="i-html" viewBox="0 0 24 24"><path d="M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14"/></symbol>
   <symbol id="i-css" viewBox="0 0 24 24"><path d="M9 4H7v6l-2 2 2 2v6h2M15 4h2v6l2 2-2 2v6h-2"/></symbol>
@@ -40,6 +41,7 @@
   <a class="brand-outil" href="#">/ Sites</a>
   <nav class="topbar-actions" aria-label="Outil">
     <button id="btn-sites" aria-haspopup="menu" aria-expanded="false">Sites <svg class="icon" aria-hidden="true"><use href="#i-bas"/></svg></button>
+    <a id="btn-trash" href="#?corbeille">Corbeille</a>
     <a class="retour" href="https://arthurp.fr">← arthurp.fr</a>
     <button id="btn-logout">Déconnexion</button>
     <button id="btn-menu" aria-haspopup="menu" aria-expanded="false">Menu <svg class="icon" aria-hidden="true"><use href="#i-bas"/></svg></button>
@@ -158,6 +160,20 @@
       </section>
     </div>
     <div class="page-meta"><span>Arthur Puechberty / Sites</span><span id="site-date"></span></div>
+  </section>
+
+  <section class="sheet trash" id="view-trash" aria-labelledby="trash-title" hidden>
+    <div class="section-top"><p class="kicker"><a href="#">Mes sites</a></p><span class="index-mark" aria-hidden="true">A/P — 00</span></div>
+    <div class="title-row">
+      <h1 class="heading" id="trash-title" tabindex="-1">Corbeille<i>.</i></h1>
+      <p id="trash-lead"></p>
+    </div>
+    <div class="toolbar" id="trash-tools">
+      <p class="note">Restaurer ne détruit rien&nbsp;: la version en place part à son tour à la corbeille.</p>
+      <button class="btn ghost" id="btn-empty-trash">Vider la corbeille</button>
+    </div>
+    <ul id="trash-list"></ul>
+    <div class="page-meta"><span>Arthur Puechberty / Sites</span><span>Corbeille</span></div>
   </section>
 </main>
 <footer class="website-footer"><span>Connecté&nbsp;: <span id="whoami"></span></span><nav class="footer-links" aria-label="Pied de page"><a href="/mentions-legales">Mentions légales</a><a href="/confidentialite">Confidentialité</a></nav></footer>

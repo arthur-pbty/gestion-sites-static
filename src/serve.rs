@@ -3,7 +3,7 @@
 use axum::{
     body::Body,
     extract::{Request, State as AxState},
-    http::{HeaderValue, Method, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Redirect, Response},
 };
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
@@ -15,10 +15,12 @@ use std::net::SocketAddr;
 use axum::extract::ConnectInfo;
 
 use crate::{
-    State, images, minify,
+    State,
+    cache::Entry,
+    compress, images, minify,
     sites::valid_name,
     stats,
-    util::{client_ip, safe_rel},
+    util::{add_vary, client_ip, not_modified, safe_rel},
 };
 
 /// Caractères à encoder dans un chemin d'URL de redirection.
@@ -124,16 +126,20 @@ pub async fn serve_site(
     };
 
     if !tokio::fs::metadata(&file).await.is_ok_and(|m| m.is_file()) {
-        // 404 personnalisée du site si elle existe.
-        if let Ok(body) = tokio::fs::read(root.join("404.html")).await {
-            return (
-                StatusCode::NOT_FOUND,
-                [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-                body,
-            )
-                .into_response();
-        }
-        return not_found();
+        // Page 404 du site s'il en a une.
+        let page = root.join("404.html");
+        let mut res = if let Some(e) = st.texts.get(&page, meta.minify).await {
+            let mut res = compress::respond(req.method(), req.headers(), &e.raw, e.br.as_ref());
+            res.headers_mut().insert(header::CONTENT_TYPE, e.content_type);
+            res
+        } else if let Ok(body) = tokio::fs::read(&page).await {
+            ([(header::CONTENT_TYPE, "text/html")], body).into_response()
+        } else {
+            return not_found();
+        };
+        *res.status_mut() = StatusCode::NOT_FOUND;
+        site_headers(&st, &mut res);
+        return res;
     }
 
     let is_html = file
@@ -200,20 +206,19 @@ pub async fn serve_site(
             .and_then(|v| v.to_str().ok())
             .is_some_and(|a| a.contains("image/webp"));
 
+    // Reprise d'un téléchargement : depuis le disque, si le contenu y est identique.
+    let partial = req.headers().contains_key(header::RANGE)
+        && !(meta.minify && minify::Kind::of(&file).is_some());
     let mut res = if accepts_webp {
         let rel = file.strip_prefix(&root).unwrap_or(&file).to_path_buf();
         match st.images.variant(name, &rel, &file).await {
             Some(v) => serve_raw(&v, req).await,
             None => serve_raw(&file, req).await,
         }
+    } else if !partial && let Some(e) = st.texts.get(&file, meta.minify).await {
+        text_response(req.method(), req.headers(), &e)
     } else {
-        match minify::Kind::of(&file).filter(|_| meta.minify) {
-            Some(kind) => match st.minify.get(&file, kind).await {
-                Some(entry) => minified_response(&req, kind, entry),
-                None => serve_raw(&file, req).await,
-            },
-            None => serve_raw(&file, req).await,
-        }
+        serve_raw(&file, req).await
     };
     if webp {
         // Le contenu dépend de l'en-tête Accept (WebP ou original).
@@ -234,6 +239,12 @@ pub async fn serve_site(
             );
         }
     }
+    site_headers(&st, &mut res);
+    res
+}
+
+/// En-têtes communs à tout ce qu'un site envoie.
+fn site_headers(st: &State, res: &mut Response) {
     let h = res.headers_mut();
     // Revalidation systématique (ETag/Last-Modified) : les mises à jour sont visibles
     // immédiatement, tout en répondant 304 sans renvoyer le contenu s'il n'a pas changé.
@@ -252,7 +263,6 @@ pub async fn serve_site(
             HeaderValue::from_static("*"),
         );
     }
-    res
 }
 
 /// Fichier servi tel quel (streaming, Range, 304, fichiers .br/.gz pré-compressés).
@@ -268,44 +278,18 @@ async fn serve_raw(file: &std::path::Path, req: Request) -> Response {
     }
 }
 
-/// Réponse depuis le cache de minification, avec gestion des requêtes conditionnelles.
-fn minified_response(req: &Request, kind: minify::Kind, e: minify::Entry) -> Response {
-    let h = req.headers();
-    let not_modified = match h.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) {
-        Some(inm) => inm
-            .split(',')
-            .any(|t| t.trim() == e.etag || t.trim() == "*"),
-        None => h
-            .get(header::IF_MODIFIED_SINCE)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| httpdate::parse_http_date(v).ok())
-            .is_some_and(|since| {
-                let secs = |t: std::time::SystemTime| {
-                    t.duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0)
-                };
-                secs(e.modified) <= secs(since)
-            }),
-    };
-    let mut res = if not_modified {
-        StatusCode::NOT_MODIFIED.into_response()
-    } else if req.method() == Method::HEAD {
-        let mut r = StatusCode::OK.into_response();
-        r.headers_mut()
-            .insert(header::CONTENT_LENGTH, HeaderValue::from(e.data.len()));
-        r
+/// Réponse depuis la mémoire, ou « inchangé » si le navigateur a déjà cette version.
+fn text_response(method: &Method, h: &HeaderMap, e: &Entry) -> Response {
+    let mut res = if not_modified(h, &e.etag, Some(e.modified)) {
+        let mut res = StatusCode::NOT_MODIFIED.into_response();
+        add_vary(res.headers_mut(), "Accept-Encoding");
+        res
     } else {
-        Body::from(e.data).into_response()
+        compress::respond(method, h, &e.raw, e.br.as_ref())
     };
     let rh = res.headers_mut();
-    rh.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static(kind.content_type()),
-    );
-    if let Ok(v) = HeaderValue::from_str(&e.etag) {
-        rh.insert(header::ETAG, v);
-    }
+    rh.insert(header::CONTENT_TYPE, e.content_type.clone());
+    rh.insert(header::ETAG, HeaderValue::from_str(&e.etag).unwrap());
     if let Ok(v) = HeaderValue::from_str(&httpdate::fmt_http_date(e.modified)) {
         rh.insert(header::LAST_MODIFIED, v);
     }

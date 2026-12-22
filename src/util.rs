@@ -157,6 +157,40 @@ pub fn not_modified(h: &HeaderMap, etag: &str, modified: Option<SystemTime>) -> 
     matches!((since, modified), (Some(s), Some(m)) if secs(m) <= secs(s))
 }
 
+/// Parcourt un dossier à toute profondeur : `found(chemin, est_un_dossier)`.
+/// Liens symboliques ignorés.
+pub fn walk(dir: &Path, mut found: impl FnMut(PathBuf, bool)) {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            match e.file_type() {
+                Ok(t) if t.is_dir() => {
+                    stack.push(e.path());
+                    found(e.path(), true);
+                }
+                Ok(t) if t.is_file() => found(e.path(), false),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Fichiers que les visiteurs peuvent recevoir (pas les fichiers cachés) ; `path` peut aussi
+/// être un seul fichier.
+pub fn files(path: &Path) -> Vec<PathBuf> {
+    if path.is_file() {
+        return vec![path.to_path_buf()];
+    }
+    let hidden = |p: &Path| p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"."));
+    let mut out = Vec::new();
+    walk(path, |p, dir| {
+        if !dir && !hidden(&p) {
+            out.push(p);
+        }
+    });
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

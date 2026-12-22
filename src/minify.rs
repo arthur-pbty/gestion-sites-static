@@ -1,23 +1,7 @@
-//! Minification à la volée (HTML, CSS, JS) avec cache mémoire.
-//!
-//! Le fichier d'origine n'est jamais modifié : l'admin édite son code lisible, les visiteurs
-//! reçoivent la version minifiée. Le résultat est mis en cache et invalidé dès que le
-//! fichier change (taille ou date de modification).
-//! En cas d'erreur de syntaxe, le fichier est servi tel quel.
+//! Minification du HTML, du CSS et du JavaScript. En cas d'erreur de syntaxe, rien n'est
+//! touché : le fichier est servi tel quel.
 
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-    sync::Mutex,
-    time::SystemTime,
-};
-
-use axum::body::Bytes;
-
-/// Taille max d'un fichier à minifier (au-delà : servi tel quel).
-const MAX_SOURCE: u64 = 8 * 1024 * 1024;
-/// Taille totale max du cache.
-const MAX_CACHE: usize = 128 * 1024 * 1024;
+use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -38,82 +22,6 @@ impl Kind {
             "js" | "mjs" => Some(Self::Js),
             _ => None,
         }
-    }
-
-    pub fn content_type(self) -> &'static str {
-        match self {
-            Self::Html => "text/html; charset=utf-8",
-            Self::Css => "text/css; charset=utf-8",
-            Self::Js => "text/javascript; charset=utf-8",
-        }
-    }
-}
-
-#[derive(Clone)]
-pub struct Entry {
-    pub data: Bytes,
-    pub modified: SystemTime,
-    pub etag: String,
-    len: u64,
-}
-
-#[derive(Default)]
-pub struct Cache {
-    map: Mutex<HashMap<PathBuf, Entry>>,
-    size: Mutex<usize>,
-}
-
-impl Cache {
-    /// Renvoie le contenu minifié (depuis le cache ou calculé), ou `None` s'il faut servir
-    /// le fichier brut.
-    pub async fn get(&self, path: &Path, kind: Kind) -> Option<Entry> {
-        let meta = tokio::fs::metadata(path).await.ok()?;
-        if meta.len() > MAX_SOURCE {
-            return None;
-        }
-        let modified = meta.modified().ok()?;
-        if let Some(e) = self.map.lock().unwrap().get(path) {
-            if e.modified == modified && e.len == meta.len() {
-                return Some(e.clone());
-            }
-        }
-        let src = tokio::fs::read(path).await.ok()?;
-        // Calcul CPU dans un thread dédié ; une éventuelle panique du minifieur est isolée.
-        let out = tokio::task::spawn_blocking(move || minify(&src, kind).unwrap_or(src))
-            .await
-            .ok()?;
-        let ts = modified
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let entry = Entry {
-            etag: format!("\"m{:x}-{:x}\"", meta.len(), ts),
-            data: Bytes::from(out),
-            modified,
-            len: meta.len(),
-        };
-        self.insert(path.to_path_buf(), entry.clone());
-        Some(entry)
-    }
-
-    fn insert(&self, path: PathBuf, e: Entry) {
-        let mut map = self.map.lock().unwrap();
-        let mut size = self.size.lock().unwrap();
-        if let Some(old) = map.remove(&path) {
-            *size -= old.data.len();
-        }
-        if *size + e.data.len() > MAX_CACHE {
-            map.clear(); // simple et suffisant : le cache se reconstruit à la demande
-            *size = 0;
-        }
-        *size += e.data.len();
-        map.insert(path, e);
-    }
-
-    /// Vide le cache (renommage/suppression de site, gros changements).
-    pub fn clear(&self) {
-        self.map.lock().unwrap().clear();
-        *self.size.lock().unwrap() = 0;
     }
 }
 

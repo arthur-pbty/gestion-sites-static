@@ -151,6 +151,24 @@ impl Sites {
     }
 }
 
+/// Prépare en arrière-plan ce que recevront les visiteurs (textes compressés, images WebP),
+/// pour un fichier ou un dossier qui vient de changer.
+pub fn refresh(st: &State, name: &str, changed: &Path) {
+    let Some(meta) = st.sites.get(name) else { return };
+    st.texts.warm(changed.to_path_buf(), meta.minify);
+    if meta.images {
+        st.images.schedule_dir(name.to_string(), st.sites.dir(name), changed.to_path_buf());
+    }
+}
+
+/// Même préparation pour tous les sites, au démarrage.
+pub fn refresh_all(st: &State) {
+    let names: Vec<String> = st.sites.map.read().unwrap().keys().cloned().collect();
+    for n in names {
+        refresh(st, &n, &st.sites.dir(&n));
+    }
+}
+
 fn site_json(name: &str, m: &SiteMeta) -> Value {
     json!({ "name": name, "index": m.index, "created": m.created, "minify": m.minify, "images": m.images })
 }
@@ -240,6 +258,7 @@ pub async fn update(
         meta
     };
     st.sites.persist().await?;
+    refresh(&st, &name, &st.sites.dir(&name));
     Ok(Json(site_json(&name, &meta)))
 }
 
@@ -277,11 +296,12 @@ pub async fn rename(
         m.insert(to.clone(), meta.clone());
         meta
     };
-    st.minify.clear();
+    st.texts.forget(&st.sites.dir(&name));
     st.stats.rename(&name, &to);
     st.images.rename_site(&name, &to).await;
     st.drafts.remove_site(&name);
     st.sites.persist().await?;
+    refresh(&st, &to, &st.sites.dir(&to));
     tracing::info!("site renommé : {name} → {to}");
     Ok(Json(site_json(&to, &meta)))
 }
@@ -304,7 +324,7 @@ pub async fn remove(
         }
         Err(_) => tokio::fs::remove_dir_all(&dir).await?,
     }
-    st.minify.clear();
+    st.texts.forget(&dir);
     st.stats.remove(&name);
     st.images.remove_site(&name).await;
     st.drafts.remove_site(&name);

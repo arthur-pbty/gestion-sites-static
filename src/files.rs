@@ -18,6 +18,7 @@ use tokio::io::AsyncWriteExt;
 use crate::{
     State,
     auth::Admin,
+    sites::refresh,
     util::{ApiError, ApiResult, join_safe, safe_rel},
 };
 
@@ -268,11 +269,7 @@ pub async fn upload(
             _ => {} // champ inconnu : ignoré
         }
     }
-    // Pré-génère les versions WebP des images importées.
-    if st.sites.get(&name).is_some_and(|m| m.images) {
-        st.images
-            .schedule_dir(name.clone(), root.clone(), base.clone());
-    }
+    refresh(&st, &name, &base);
     Ok(Json(
         json!({ "ok": true, "files": files, "extracted": extracted }),
     ))
@@ -471,6 +468,7 @@ pub async fn write_content(
     if let Some(r) = crate::preview::norm(&q.path) {
         st.drafts.remove(&name, &r);
     }
+    refresh(&st, &name, &path);
     let m = tokio::fs::metadata(&path).await?;
     Ok(Json(
         json!({ "ok": true, "size": m.len(), "modified": mtime(&m) }),

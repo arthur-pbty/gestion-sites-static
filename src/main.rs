@@ -1,5 +1,6 @@
 mod assets;
 mod auth;
+mod cache;
 mod compress;
 mod files;
 mod images;
@@ -36,11 +37,14 @@ pub struct Config {
     pub max_unzip: u64,
 }
 
+/// Mémoire réservée aux fichiers texte des sites, prêts à partir.
+const MAX_CACHE: usize = 128 * 1024 * 1024;
+
 pub struct AppState {
     pub cfg: Config,
     pub auth: auth::Auth,
     pub sites: sites::Sites,
-    pub minify: minify::Cache,
+    pub texts: Arc<cache::TextCache>,
     pub stats: stats::Stats,
     pub images: Arc<images::Images>,
     pub drafts: preview::Drafts,
@@ -137,7 +141,7 @@ impl AppState {
             stats: stats::Stats::load(&cfg.data_dir),
             images: Arc::new(images::Images::new(&cfg.data_dir)),
             drafts: preview::Drafts::default(),
-            minify: minify::Cache::default(),
+            texts: cache::TextCache::new(MAX_CACHE),
             cfg,
         }))
     }
@@ -213,6 +217,7 @@ fn app(state: State) -> Router {
 async fn run(data_dir: PathBuf) {
     let state = AppState::open(Config::from_env(data_dir)).expect("données du serveur");
     pages::prepare();
+    sites::refresh_all(&state);
     if !state.cfg.cookie_secure {
         tracing::warn!(
             "COOKIE_SECURE=0 : cookie de session envoyé aussi en HTTP (à n'utiliser qu'en local)"

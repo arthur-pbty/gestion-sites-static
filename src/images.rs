@@ -7,9 +7,12 @@ use std::{
     collections::HashSet,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::SystemTime,
 };
 
 use tokio::sync::Semaphore;
+
+use crate::util;
 
 /// Qualité WebP (0-100) : très bon compromis visuel / poids.
 const QUALITY: f32 = 82.0;
@@ -62,7 +65,9 @@ impl Images {
         let src_meta = tokio::fs::metadata(source).await.ok()?;
         let v = self.variant_path(site, rel);
         match tokio::fs::metadata(&v).await {
-            Ok(m) if m.modified().ok()? >= src_meta.modified().ok()? => {
+            // Même date que l'original : après un renommage ou une restauration, une image plus
+            // ancienne peut prendre la place d'une autre.
+            Ok(m) if m.modified().ok()? == src_meta.modified().ok()? => {
                 // Fichier vide = conversion inutile (WebP pas plus léger) : on garde l'original.
                 return (m.len() > 0).then_some(v);
             }
@@ -86,40 +91,26 @@ impl Images {
             let res = tokio::task::spawn_blocking(move || convert(&s, &d)).await;
             if let Ok(Err(e)) = res {
                 tracing::warn!("optimisation de {} impossible : {e}", source.display());
+                // Image illisible : inutile de réessayer tant qu'elle n'a pas changé.
+                if let Ok(t) = std::fs::metadata(&source).and_then(|m| m.modified()) {
+                    let _ = write_atomic(&dest, &[], t);
+                }
             }
             me.in_flight.lock().unwrap().remove(&dest);
         });
     }
 
-    /// Pré-génère les variantes de toutes les images d'un dossier (après un import).
+    /// Pré-génère les variantes de toutes les images d'un dossier, ou d'une seule image.
     pub fn schedule_dir(self: &Arc<Self>, site: String, site_root: PathBuf, dir: PathBuf) {
         let me = self.clone();
         tokio::spawn(async move {
-            let found = tokio::task::spawn_blocking(move || {
-                let mut stack = vec![dir];
-                let mut found = Vec::new();
-                while let Some(d) = stack.pop() {
-                    let Ok(rd) = std::fs::read_dir(&d) else {
-                        continue;
-                    };
-                    for e in rd.flatten() {
-                        let p = e.path();
-                        match e.file_type() {
-                            Ok(t) if t.is_dir() => stack.push(p),
-                            Ok(t) if t.is_file() && is_convertible(&p) => found.push(p),
-                            _ => {}
-                        }
-                    }
-                }
-                found
-            })
-            .await
-            .unwrap_or_default();
-            for src in found {
+            let found = tokio::task::spawn_blocking(move || util::files(&dir))
+                .await
+                .unwrap_or_default();
+            for src in found.iter().filter(|p| is_convertible(p)) {
                 if let Ok(rel) = src.strip_prefix(&site_root) {
-                    let rel = rel.to_path_buf();
                     // `variant` planifie la conversion si nécessaire.
-                    let _ = me.variant(&site, &rel, &src).await;
+                    let _ = me.variant(&site, rel, src).await;
                 }
             }
         });
@@ -136,8 +127,11 @@ impl Images {
 
 fn convert(source: &Path, dest: &Path) -> Result<(), String> {
     let meta = std::fs::metadata(source).map_err(|e| e.to_string())?;
+    let modified = meta.modified().map_err(|e| e.to_string())?;
+    // Version vide = « pas de version WebP pour cette image ».
+    let none = || write_atomic(dest, &[], modified);
     if meta.len() > MAX_SOURCE {
-        return write_empty(dest);
+        return none();
     }
     let reader = image::ImageReader::open(source)
         .map_err(|e| e.to_string())?
@@ -145,7 +139,7 @@ fn convert(source: &Path, dest: &Path) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let (w, h) = reader.into_dimensions().map_err(|e| e.to_string())?;
     if u64::from(w) * u64::from(h) > MAX_PIXELS || w == 0 || h == 0 || w > 16383 || h > 16383 {
-        return write_empty(dest);
+        return none();
     }
     let img = image::ImageReader::open(source)
         .map_err(|e| e.to_string())?
@@ -164,21 +158,20 @@ fn convert(source: &Path, dest: &Path) -> Result<(), String> {
     };
     // Gain d'au moins 10 % exigé, sinon l'original est conservé.
     if encoded.is_empty() || encoded.len() as u64 > meta.len() * 9 / 10 {
-        return write_empty(dest);
+        return none();
     }
-    write_atomic(dest, &encoded)
+    write_atomic(dest, &encoded, modified)
 }
 
-fn write_empty(dest: &Path) -> Result<(), String> {
-    write_atomic(dest, &[])
-}
-
-fn write_atomic(dest: &Path, data: &[u8]) -> Result<(), String> {
+/// Écrit la variante avec la date de l'original, qui prouve ensuite qu'elle lui correspond.
+fn write_atomic(dest: &Path, data: &[u8], modified: SystemTime) -> Result<(), String> {
     if let Some(p) = dest.parent() {
         std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
     }
     let mut tmp = dest.as_os_str().to_owned();
     tmp.push(".tmp");
     std::fs::write(&tmp, data).map_err(|e| e.to_string())?;
+    let f = std::fs::File::options().write(true).open(&tmp).map_err(|e| e.to_string())?;
+    f.set_modified(modified).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, dest).map_err(|e| e.to_string())
 }

@@ -1218,6 +1218,18 @@ async fn poids_de_la_connexion() {
     }
 }
 
+#[tokio::test]
+async fn poids_de_l_administration() {
+    let t = T::new().await;
+    let html = t.admin("GET", "/", None).await.text();
+    let mut total = 0;
+    for a in assets_of(&html).iter().filter(|a| a.ends_with(".css") || a.ends_with(".js")) {
+        total += t.get(a, &[BR]).await.body.len();
+    }
+    println!("administration : {total} octets");
+    assert!((10_000..=32_000).contains(&total), "{total} octets");
+}
+
 /// Le message d'erreur anglais dépend du code de la réponse, pas du texte français.
 #[tokio::test]
 async fn erreurs_de_connexion_traduisibles() {

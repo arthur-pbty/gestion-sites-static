@@ -70,6 +70,7 @@ fn env_bool(key: &str, default: bool) -> bool {
 }
 
 fn main() {
+    util::release_big_blocks();
     tracing_subscriber::fmt()
         .with_target(false)
         .with_max_level(tracing::Level::INFO)

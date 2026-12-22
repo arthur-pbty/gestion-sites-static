@@ -125,6 +125,19 @@ pub async fn exclusive<T: Send + 'static>(
     .map_err(ApiError::internal)?
 }
 
+/// Fait rendre au système chaque gros bloc de mémoire dès qu'il est libéré. Sans cela, la glibc
+/// garde en réserve celle des images converties : plus de 100 Mo, jusqu'au prochain redémarrage.
+pub fn release_big_blocks() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        const M_MMAP_THRESHOLD: i32 = -3;
+        unsafe extern "C" {
+            safe fn mallopt(param: i32, value: i32) -> i32;
+        }
+        mallopt(M_MMAP_THRESHOLD, 256 * 1024);
+    }
+}
+
 /// Joint `rel` à `root` après validation.
 pub fn join_safe(root: &Path, rel: &str) -> Option<PathBuf> {
     safe_rel(rel).map(|r| root.join(r))
@@ -254,6 +267,43 @@ mod tests {
         assert!(safe_rel("a/\0b").is_none());
         assert_eq!(safe_rel("/a//b/./c").unwrap(), PathBuf::from("a/b/c"));
         assert_eq!(safe_rel("").unwrap(), PathBuf::new());
+    }
+
+    /// Mémoire réellement occupée, en Mo.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn resident() -> usize {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let line = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap();
+        line.split_whitespace().nth(1).unwrap().parse::<usize>().unwrap() / 1024
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn gros_blocs_rendus_au_systeme() {
+        // Mesuré dans un programme à part : les autres essais, en parallèle, fausseraient le compte.
+        if std::env::var_os("MESURE_SEULE").is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "util::tests::gros_blocs_rendus_au_systeme"])
+                .env("MESURE_SEULE", "1")
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && text.contains("1 passed"), "{text}");
+            return;
+        }
+        release_big_blocks();
+        // Comme une conversion d'image : dans un autre fil, qui a déjà libéré un très gros bloc.
+        std::thread::spawn(|| {
+            drop(vec![1u8; 20 << 20]);
+            let mut blocks: Vec<Vec<u8>> = (0..50).map(|_| vec![1; 1 << 20]).collect();
+            let last = blocks.pop(); // encore utilisé : retient tout ce qui est rangé avant lui
+            let full = resident();
+            drop(blocks);
+            assert!(resident() + 40 < full, "{full} Mo, puis {} Mo", resident());
+            drop(last);
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]

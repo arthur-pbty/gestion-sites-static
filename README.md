@@ -2,23 +2,28 @@
 
 Serveur Rust (axum/tokio), un seul binaire, qui :
 
-- affiche sur `/` une page de connexion admin, puis l'interface d'administration ;
-- permet de créer des sites, chacun servi à `/nom/` depuis `data/sites/nom/` ;
-- importe des fichiers, des dossiers complets (glisser-déposer ou bouton) et des `.zip`
-  décompressés automatiquement ;
+- affiche sur `/` une page de connexion, puis l'administration : une carte par site, avec ses
+  visites des 7 derniers jours, son poids et sa dernière modification ;
+- crée un site à partir d'un dossier ou d'un `.zip` déposé sur l'accueil, servi aussitôt à `/nom/`
+  depuis `data/sites/nom/` ;
+- importe des fichiers, des dossiers complets et des `.zip` décompressés automatiquement. Un import
+  coupé ou une archive abîmée ne change rien au site ;
+- garde 30 jours dans une **corbeille** tout ce qui est supprimé ou remplacé (voir « Corbeille ») ;
+- retrouve un fichier par son nom dans tout le site, sans tenir compte des accents ;
 - permet de choisir le fichier affiché par défaut à `/nom/` (ex. `index.html`) ;
 - permet de renommer un site (son adresse devient `/nouveau-nom/`) ;
 - intègre un éditeur : cliquer sur un fichier texte (HTML, CSS, JS, JSON, SVG, MD…) l'ouvre
   pour le modifier directement, avec coloration syntaxique et **aperçu en direct** à côté du
-  code (Ctrl+S pour enregistrer, Échap pour fermer) ;
-- permet de télécharger un site entier ou un dossier en `.zip` (sauvegarde) ;
+  code (Ctrl+S pour enregistrer, Échap pour fermer). Si la session expire, le texte reste là ;
+- permet de télécharger un site entier ou un dossier en `.zip`, ou un fichier seul ;
 - sert automatiquement les images PNG/JPEG en **WebP** aux navigateurs compatibles ;
 - envoie aux visiteurs le HTML, CSS et JS **minifiés** (option par site, activée par défaut) ;
 - affiche pour chaque site les **statistiques de visites** sur 24 h (heure par heure), 7 jours,
-  30 jours, 90 jours ou 1 an : visiteurs, pages vues, pages les plus vues, sources, pays,
-  appareils, navigateurs et systèmes ;
+  30 jours, 90 jours ou 1 an (semaine par semaine) : visiteurs, pages vues, pages les plus vues,
+  sources, pays, appareils, navigateurs et systèmes ;
+- affiche une page 404 en français ou en anglais selon le navigateur ;
 - reprend le style du portfolio (thème clair, polices DM Sans, DM Mono et Space Grotesk servies
-  par l'application) ;
+  par l'application), sans framework ni service externe ;
 - propose la page de connexion et les pages légales en français et en anglais (voir « Langues »).
 
 ## Démarrage
@@ -58,7 +63,7 @@ domaine vers le serveur, puis dans `.env` : `DOMAIN=sites.mondomaine.fr`, `COOKI
 docker compose --profile https up -d --build
 ```
 
-Les données (compte admin, sites) sont dans le volume Docker `data`. Sauvegarde :
+Les données (compte admin, sites, corbeille, statistiques) sont dans le volume Docker `data`. Sauvegarde :
 `docker run --rm -v gestion-sites-static_data:/data -v "$PWD":/b alpine tar czf /b/sauvegarde.tgz -C /data .`
 
 L'image fait ~43 Mo (distroless, sans shell), tourne en utilisateur non-root, système de
@@ -69,7 +74,7 @@ fichiers en lecture seule (hors `/data`), sans aucune capability Linux.
 | Variable         | Défaut           | Rôle |
 |------------------|------------------|------|
 | `BIND`           | `127.0.0.1:8080` | Adresse d'écoute |
-| `DATA_DIR`       | `./data`         | Données (compte admin, sites, fichiers temporaires) |
+| `DATA_DIR`       | `./data`         | Données (compte admin, sites, corbeille, statistiques, fichiers temporaires) |
 | `COOKIE_SECURE`  | `1`              | Cookie de session uniquement en HTTPS. Mettre `0` pour tester en HTTP sur une IP du réseau local (`localhost` fonctionne avec `1` sous Chrome/Firefox). |
 | `TRUST_PROXY`    | `0`              | Mettre `1` derrière un reverse proxy (nginx, Caddy) pour lire l'IP réelle dans `X-Forwarded-For` (anti-bruteforce). |
 | `MAX_UPLOAD_MB`  | `1024`           | Taille max d'une requête d'import |
@@ -110,26 +115,45 @@ code que vous ne maîtrisez pas, activez `SITE_ISOLATION=1` : les pages des site
 contrepartie, `localStorage` et les cookies ne fonctionnent plus dans les sites. L'idéal reste
 de servir l'admin sur un sous-domaine séparé.
 
+## Corbeille
+
+Chaque suppression, remplacement par un import, enregistrement dans l'éditeur ou restauration garde
+ce qu'il fait disparaître dans `data/trash/`, pendant 30 jours :
+
+- **restaurer** remet tout en place ; la version présente à ce moment part à son tour à la corbeille ;
+- un site supprimé revient avec ses fichiers, ses réglages et ses statistiques, sous un autre nom si
+  le sien a été repris ;
+- réimporter un fichier identique ne crée rien dans la corbeille et ne change pas sa date : les
+  visiteurs ne le retéléchargent pas ;
+- l'ancienne version est gardée par un lien physique, donc sans copie, et la nouvelle prend sa place
+  d'un coup : aucun visiteur ne tombe sur un fichier manquant ou à moitié écrit.
+
+La corbeille n'a pas de limite de taille : son poids est affiché, et on peut la vider.
+
 ## Performances
 
-- Binaire compilé avec LTO, `codegen-units=1`, `panic=abort`.
-- Registre des sites en mémoire (aucun accès disque pour résoudre un site).
-- Fichiers servis en streaming, avec `Last-Modified`/`304`, requêtes `Range` (vidéos),
-  compression Brotli/Gzip à la volée pour HTML/CSS/JS/SVG/JSON, et fichiers pré-compressés
-  `.br`/`.gz` utilisés automatiquement s'ils existent à côté de l'original.
-- Imports écrits en flux sur disque (jamais entièrement en mémoire), décompression zip dans
-  un thread dédié.
+- Binaire compilé avec LTO et `codegen-units=1`.
+- Fichiers de l'administration minifiés et compressés en Brotli au maximum au démarrage, avec une
+  adresse qui change avec leur contenu : le navigateur les garde un an. La page de connexion ne
+  charge que son propre code. Un test fixe le poids maximal de chaque page.
+- Fichiers texte des sites (HTML, CSS, JS, SVG, JSON, Markdown…) gardés en mémoire (128 Mo max),
+  minifiés puis compressés en Brotli au maximum, au démarrage et après chaque modification. En
+  attendant, la compression se fait à la volée. Les fichiers `.br`/`.gz` fournis à côté d'un
+  fichier non minifié restent prioritaires.
+- Réponse `304` sans contenu quand le navigateur a déjà la bonne version (`ETag`, `Last-Modified`).
+- Autres fichiers servis en flux depuis le disque, avec requêtes `Range` (vidéos).
+- Registre des sites en mémoire ; imports écrits en flux sur disque, décompression dans un thread
+  dédié.
 
 ## Minification
 
-Les fichiers `.html`, `.css`, `.js`, `.mjs` sont minifiés à la volée (minify-html,
-lightningcss, oxc) puis gardés en cache mémoire (128 Mo max), recalculés automatiquement quand
-le fichier change. Vos fichiers sur disque ne sont **jamais** modifiés : vous éditez le code
-lisible, les visiteurs reçoivent la version compacte (puis compressée en Brotli/Gzip).
+Les fichiers `.html`, `.css`, `.js`, `.mjs` sont minifiés (minify-html, lightningcss, oxc), et
+recalculés automatiquement quand ils changent. Vos fichiers sur disque ne sont **jamais** modifiés :
+vous éditez le code lisible, les visiteurs reçoivent la version compacte.
 Les fichiers `*.min.js` / `*.min.css`, les fichiers de plus de 8 Mo et le code contenant une
 erreur de syntaxe sont servis tels quels. Les noms de variables globales ne sont jamais renommés,
 pour que les scripts qui partagent des variables entre fichiers continuent de fonctionner.
-Si un site pose problème, décochez « Minifier le code » dans son en-tête.
+Si un site pose problème, désactivez « Alléger le code » dans ses réglages.
 
 ## Optimisation des images
 
@@ -137,7 +161,7 @@ Pour chaque PNG/JPEG, une version WebP (qualité 82) est générée en arrière-
 (ou à la première visite) et rangée dans `data/cache/images/`. Les navigateurs qui annoncent
 `image/webp` la reçoivent à la place de l'original, sous la même adresse : rien à changer dans
 le HTML/CSS. Vos fichiers ne sont jamais modifiés. La version WebP n'est utilisée que si elle
-est au moins 10 % plus légère. Désactivable par site (« Optimiser les images »).
+est au moins 10 % plus légère. Désactivable par site (« Alléger les images »).
 
 ## Aperçu en direct
 
@@ -179,3 +203,13 @@ ses deux versions (`hreflang`), envoie l'en-tête `Content-Language` et propose 
 un bandeau suggère l'autre langue selon le navigateur, sans redirection, et sa fermeture est gardée
 dans le stockage local (`lang-hint-dismissed`). L'interface d'administration, réservée à l'éditeur,
 reste en français. Le nom de site `en` est donc réservé.
+
+## Développement
+
+```bash
+cargo test                    # serveur, pages, poids des fichiers et icônes
+COOKIE_SECURE=0 cargo run     # http://127.0.0.1:8080
+```
+
+L'administration est une page unique en JavaScript simple, découpée par vue dans
+`assets/js/admin/` et assemblée au démarrage par `src/assets.rs`.

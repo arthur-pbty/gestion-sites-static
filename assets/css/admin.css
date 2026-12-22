@@ -269,7 +269,7 @@ dialog .row { justify-content: flex-end; margin-top: 6px; }
   .title-row p { margin-top: 12px; }
   .site-grid, .groups { grid-template-columns: minmax(0, 1fr); }
   .site-card { min-height: 0; }
-  .new-site { grid-column: auto !important; }
+  .new-site:nth-child(n) { grid-column: auto !important; } /* aussi forte que la règle de la tablette */
   .site-card h2 { font-size: 29px; }
   .week { margin-top: 12px; }
   .new-site .btn { flex: 1 1 auto; padding-inline: 10px; white-space: nowrap; }
